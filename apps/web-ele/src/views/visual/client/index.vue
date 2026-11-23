@@ -44,6 +44,11 @@ import {
   unwrapFileBlob,
 } from '#/utils/blobDownload';
 import { Aim } from '@element-plus/icons-vue';
+import {
+  connectionObjectFilterText,
+  forgetClosedConnectionObjectFilters,
+  rememberConnectionObjectFilter,
+} from './utils/connectionObjectFilter';
 
 import type { TreeCtxAction } from './components/object-tree/ObjectTreeContextMenu.vue';
 
@@ -362,7 +367,27 @@ let unbindClientFontScope: (() => void) | undefined;
 
 const dialogVisible = ref(false);
 const dialogMode = ref<'create' | 'open'>('open');
-const filterText = ref('');
+/** 对象树搜索词按连接会话隔离。刷新和新开连接只看当前这条，不沿用上一条的关键字。 */
+const objectFilterBySession = reactive<Record<string, string>>({});
+const filterText = computed({
+  get() {
+    return connectionObjectFilterText(
+      objectFilterBySession,
+      activeConnection.value?.sessionId,
+    );
+  },
+  set(value: string) {
+    rememberConnectionObjectFilter(
+      objectFilterBySession,
+      activeConnection.value?.sessionId,
+      value,
+    );
+  },
+});
+watch(
+  () => openConnections.value.map((conn) => String(conn.sessionId)),
+  (ids) => forgetClosedConnectionObjectFilters(objectFilterBySession, ids),
+);
 /** 左侧对象树宽度 */
 const leftWidth = ref(260);
 /** 结果区高度（可拖拽调整）；查询成功后默认按编辑器:结果 = 2:1 设置 */
@@ -848,8 +873,16 @@ async function fetchTableMeta(
 }
 
 let metadataGeneration = 0;
+/** 当前这一次主键读取。删除时等待它结束，避免再开一次把进行中的读取作废。 */
+let metadataTask: Promise<void> = Promise.resolve();
 async function refreshResultPrimaryKeys() {
   const generation = ++metadataGeneration;
+  const task = loadResultPrimaryKeys(generation);
+  metadataTask = task;
+  await task;
+}
+
+async function loadResultPrimaryKeys(generation: number) {
   const tables = resultQueryTables.value;
   const conn = activeConnection.value;
   const currentInstance = activeTab.value?.result?.sourceInstanceName || activeTab.value?.instanceName || conn?.schemaName || '';
@@ -901,12 +934,16 @@ async function refreshResultPrimaryKeys() {
     resultTableMetas.value = [];
     resultPrimaryKeys.value = [];
   } finally {
-    if (generation === metadataGeneration) resultPrimaryKeysReady.value = resultTableMetas.value.every((meta) => meta.columns.length > 0);
+    // 读取结束就不能再显示「正在读取」。没读到列时删除改为按结果列定位，而不是一直挡住。
+    if (generation === metadataGeneration) resultPrimaryKeysReady.value = true;
   }
 }
 
 async function ensureResultPrimaryKeys(): Promise<string[]> {
-  await refreshResultPrimaryKeys();
+  // 结果刚出来时后台已经在读主键。删除要等这一次，不能再启动一次把前一次作废。
+  if (!resultPrimaryKeysReady.value) await metadataTask;
+  if (!resultPrimaryKeysReady.value) await refreshResultPrimaryKeys();
+  await metadataTask;
   return resultPrimaryKeys.value;
 }
 
@@ -3913,6 +3950,7 @@ onBeforeUnmount(() => {
           </div>
           <component
             :is="objectTreeComponent"
+            :key="activeConnection.sessionId"
             ref="objectTreeRef"
             :db-config-id="activeConnection.id"
             :db-type="activeConnection.dbType"

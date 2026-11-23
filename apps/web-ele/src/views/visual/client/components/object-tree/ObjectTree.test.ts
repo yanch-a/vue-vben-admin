@@ -1,5 +1,5 @@
 import { createApp, h, nextTick, ref } from 'vue';
-import ElementPlus from 'element-plus';
+import ElementPlus, { ElMessage } from 'element-plus';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
@@ -76,7 +76,10 @@ describe('对象树按范围刷新', () => {
   });
 
   /** 挂载实际树组件，等待初次实例请求完成。 */
-  async function mount(schemaMode?: 'postgresql') {
+  async function mount(
+    schemaMode?: 'postgresql',
+    extra?: { activeInstanceName?: string; filterText?: string },
+  ) {
     host = document.createElement('div');
     document.body.append(host);
     const app = createApp({
@@ -86,6 +89,8 @@ describe('对象树按范围刷新', () => {
           dbConfigId: 7,
           dbType: schemaMode ? 'POSTGRE_SQL' : 'MY_SQL',
           schemaMode,
+          filterText: extra?.filterText,
+          activeInstanceName: extra?.activeInstanceName,
         }),
     });
     app.use(ElementPlus);
@@ -210,5 +215,28 @@ describe('对象树按范围刷新', () => {
     ).toBeLessThan(api.getInstances.mock.invocationCallOrder[1]!);
     await vi.waitFor(() => expect(host.textContent).toContain('new_database'));
     expect(host.textContent).not.toContain('other');
+  });
+
+  it('搜索刷新遇到损坏的事件调度表时，表仍然显示且不弹出失败', async () => {
+    const error = vi.spyOn(ElMessage, 'error').mockImplementation(() => ({}) as never);
+    api.getEvents.mockRejectedValue(
+      new Error(
+        '获取对象列表失败: 获取EVENT列表失败: Cannot proceed because system tables used by Event Scheduler were found damaged at server start',
+      ),
+    );
+    await mount(undefined, { filterText: 'ord', activeInstanceName: 'app' });
+    await vi.waitFor(() => expect(host.textContent).toContain('orders'));
+    expect(api.getEvents).toHaveBeenCalledWith(7, 'app');
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it('事件列表的其它失败仍然提示', async () => {
+    const error = vi.spyOn(ElMessage, 'error').mockImplementation(() => ({}) as never);
+    api.getEvents.mockRejectedValue(new Error('获取对象列表失败: 获取EVENT列表失败: SELECT command denied'));
+    await mount(undefined, { filterText: 'ord', activeInstanceName: 'app' });
+    await vi.waitFor(() => expect(error).toHaveBeenCalled());
+    expect(host.textContent).toContain('orders');
+    error.mockRestore();
   });
 });

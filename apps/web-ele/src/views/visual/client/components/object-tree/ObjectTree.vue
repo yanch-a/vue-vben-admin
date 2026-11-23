@@ -58,6 +58,7 @@ const { preferences } = useClientPreferences();
 const props = defineProps<{
   dbConfigId: number | string;
   dbType: string;
+  /** 只过滤当前这条连接的对象树。外层按连接会话保存，不能带到新开的连接。 */
   filterText?: string;
   /** SQL 编辑器当前选中的库/实例，对象树对应节点后显示绿点 */
   activeInstanceName?: string;
@@ -456,9 +457,24 @@ async function loadFolder(node: any, resolve: (data: any[]) => void) {
       resolve([]);
       return;
     }
+    // 搜索或刷新会顺带拉事件。事件调度系统表损坏时留空，不能把整次浏览刷新报成失败。
+    if (objectKind === 'events' && isDamagedEventSchedulerError(error)) {
+      console.warn(error?.message || error);
+      resolve([]);
+      return;
+    }
     ElMessage.error(error?.message || '加载失败');
     resolve([]);
   }
+}
+
+/**
+ * MySQL 启动时发现事件调度系统表损坏后，information_schema.EVENTS 会拒绝查询。
+ * 原文：Cannot proceed because system tables used by Event Scheduler were found damaged at server start。
+ */
+function isDamagedEventSchedulerError(error: unknown): boolean {
+  const message = String((error as { message?: string })?.message || error || '');
+  return message.includes('system tables used by Event Scheduler were found damaged');
 }
 
 /** 展开表节点时加载字段；改表后的主动刷新会先清掉这里的缓存。 */
