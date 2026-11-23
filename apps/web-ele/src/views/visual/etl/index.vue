@@ -73,6 +73,7 @@ import AiChatWindow from '#/views/visual/client/components/ai/AiChatWindow.vue';
 import JsonEditorPanel from '#/views/visual/client/components/query/JsonEditorPanel.vue';
 import WorkspaceSources from './WorkspaceSources.vue';
 import TaskTabs from './TaskTabs.vue';
+import SourceChipBar from './SourceChipBar.vue';
 import KettleImportWizard from './KettleImportWizard.vue';
 import WorkspaceSchedule from './WorkspaceSchedule.vue';
 import WorkspaceScheduleLogs from './WorkspaceScheduleLogs.vue';
@@ -4307,21 +4308,12 @@ onBeforeUnmount(() => {
             @click="toggleSidebar"
           />
           <strong>{{ $tr('数据同步') }}</strong>
-          <div v-if="activeWorkspace" class="source-chips">
-            <button
-              v-for="[key, source] in resources"
-              :key="key"
-              type="button"
-              class="source-chip"
-              :title="`${source.displayName} · ${source.instance || $tr('待绑定')}`"
-              @click="openSources"
-            >
-              {{ source.displayName }}
-            </button>
-            <el-button v-if="!resources.length" link @click="openSources"
-              >{{ $tr('添加数据源') }}</el-button
-            >
-          </div>
+          <!-- 数据源跟在标题后面，一行放不下时由组件自己展开，不换行撑高工具栏。 -->
+          <SourceChipBar
+            v-if="activeWorkspace"
+            :resources="resources"
+            @open="openSources"
+          />
         </div>
         <div class="toolbar-actions">
           <el-tag v-if="dirty" type="warning">{{ $tr('未保存') }}</el-tag>
@@ -5949,13 +5941,15 @@ onBeforeUnmount(() => {
 .step-header,
 .section-title,
 .preview-actions,
-.flow-strip,
-.source-chips {
+.flow-strip {
   display: flex;
   align-items: center;
   gap: 10px;
 }
 .toolbar {
+  position: relative;
+  /* 高于下方工作区，数据源展开层才能盖在内容上，而不是被工作区挡住。 */
+  z-index: 5;
   justify-content: space-between;
   padding: 12px;
   border-bottom: 1px solid var(--el-border-color-light);
@@ -5969,7 +5963,15 @@ onBeforeUnmount(() => {
 .toolbar-nav {
   flex: 1;
   min-width: 0;
-  flex-wrap: wrap;
+  /* 标题和数据源保持同一行。数据源自己收缩，不再换行把下方内容挤出视口。 */
+  flex-wrap: nowrap;
+}
+.toolbar-nav > strong,
+.toolbar-nav > .el-button {
+  flex: none;
+}
+.toolbar-nav > strong {
+  white-space: nowrap;
 }
 .toolbar-actions {
   flex-wrap: wrap;
@@ -5986,24 +5988,6 @@ onBeforeUnmount(() => {
 }
 .nav-select {
   width: 180px;
-}
-.source-chips {
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.source-chip {
-  border: 1px solid var(--el-border-color);
-  background: var(--el-fill-color-light);
-  color: var(--el-text-color-primary);
-  border-radius: 999px;
-  padding: 2px 10px;
-  font-size: 12px;
-  line-height: 20px;
-  cursor: pointer;
-}
-.source-chip:hover {
-  border-color: var(--el-color-primary-light-5);
-  color: var(--el-color-primary);
 }
 .etl-body {
   display: flex;
