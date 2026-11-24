@@ -81,6 +81,7 @@ import WorkspaceNotify from './WorkspaceNotify.vue';
 import EtlShareDialog from './EtlShareDialog.vue';
 import EtlMergeDialog from './EtlMergeDialog.vue';
 import EtlHistoryDialog from './EtlHistoryDialog.vue';
+import { useAccess } from '@vben/access';
 import { useUserStore } from '@vben/stores';
 import { translateUiText } from '#/locales/ui-text';
 import {
@@ -100,6 +101,7 @@ import {
   pickActiveEtlRun,
   resolveAttachedRunTitle,
 } from './etlLiveAttach';
+import { etlPublishBlock } from './etlPublishAccess';
 import { createEtlRequestGate } from './etlRequestGate';
 import { createEtlPreviewSession } from './etlPreviewSession';
 import { buildEtlPreviewJson } from './etlPreviewPayload';
@@ -346,6 +348,24 @@ let collabAlive = true;
 const isWorkspaceOwner = computed(
   () => activeWorkspace.value?.accessRole !== 'EDITOR',
 );
+const { hasAccessByCodes } = useAccess();
+/**
+ * 没打开工作区、不是所有者，或角色没有 EtlWorkspace:publish 时，发布按钮保持可见但不可点。
+ * 悬停原因只在已打开工作区时给出，避免空页面也提示没有权限。
+ */
+const publishBlock = computed(() =>
+  etlPublishBlock({
+    hasWorkspace: !!activeWorkspace.value,
+    isOwner: isWorkspaceOwner.value,
+    hasPublishPermission: hasAccessByCodes(['EtlWorkspace:publish']),
+  }),
+);
+const publishUnclickable = computed(() => publishBlock.value !== '');
+const publishUnclickableTitle = computed(() => {
+  if (publishBlock.value === 'no-permission') return translateUiText('没有发布权限');
+  if (publishBlock.value === 'not-owner') return translateUiText('只有工作区所有者可以发布');
+  return '';
+});
 /** 打开/切换工作区期间暂停自动落盘，避免半成品覆盖缓存 */
 let cachePaused = false;
 let cacheTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2130,7 +2150,7 @@ async function changeMode(mode: 'steps' | 'json') {
   if (!node.value) selectedNodeId.value = pipeline.value?.nodes[0]?.id || '';
 }
 async function publish() {
-  if (publishing.value || running.value) return;
+  if (publishing.value || running.value || publishUnclickable.value) return;
   if (
     liveRunId.value &&
     isActiveEtlRunStatus(String(liveRunSnapshot.value?.status || ''))
@@ -4363,12 +4383,19 @@ onBeforeUnmount(() => {
             @click="syncNow"
             >{{ $tr('同步') }}</el-button
           >
-          <el-button
-            :disabled="!activeWorkspace || !isWorkspaceOwner"
-            :loading="publishing"
-            @click="publish"
-            >{{ $tr('发布') }}</el-button
+          <!-- 原生 disabled 按钮在浏览器里不显示禁止光标，外套一层才能在悬停时呈现不可点击。 -->
+          <span
+            class="toolbar-publish"
+            :class="{ 'is-unclickable': publishUnclickable }"
+            :title="publishUnclickableTitle"
           >
+            <el-button
+              :disabled="publishUnclickable"
+              :loading="publishing"
+              @click="publish"
+              >{{ $tr('发布') }}</el-button
+            >
+          </span>
           <el-button
             type="primary"
             :disabled="!activeWorkspace || editorMode === 'json' || showStopAllRun"
@@ -5975,6 +6002,20 @@ onBeforeUnmount(() => {
 }
 .toolbar-actions {
   flex-wrap: wrap;
+}
+.toolbar-publish {
+  display: inline-flex;
+}
+/*
+ * 原生 disabled 不应用 cursor，按钮内部文字默认仍会接到鼠标。
+ * 整颗按钮都不接收指针后，悬停落在外层，光标才是不可点击。
+ */
+.toolbar-publish.is-unclickable {
+  cursor: not-allowed;
+}
+.toolbar-publish.is-unclickable :deep(.el-button),
+.toolbar-publish.is-unclickable :deep(.el-button *) {
+  pointer-events: none;
 }
 .save-split :deep(.el-dropdown) {
   display: inline-flex;

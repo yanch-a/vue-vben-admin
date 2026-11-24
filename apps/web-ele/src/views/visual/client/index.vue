@@ -79,6 +79,7 @@ import SystemFunctionsDialog from './components/SystemFunctionsDialog.vue';
 import TableInfoDialog from './components/TableInfoDialog.vue';
 import TableDesignerDialog from './components/TableDesignerDialog.vue';
 import ClientPreferencesDialog from './components/ClientPreferencesDialog.vue';
+import McpAccessDialog from './components/McpAccessDialog.vue';
 import LicenseDialog from './components/LicenseDialog.vue';
 import AiChatWindow from './components/ai/AiChatWindow.vue';
 import AiDockBar from './components/ai/AiDockBar.vue';
@@ -396,6 +397,7 @@ const systemFunctionsVisible = ref(false);
 /** 系统功能弹窗：由顶栏下拉菜单指定导出/导入 */
 const systemFunctionsMode = ref<'export' | 'import'>('export');
 const preferencesVisible = ref(false);
+const mcpVisible = ref(false);
 const licenseVisible = ref(false);
 const licenseForce = ref(false);
 const licenseHint = ref('');
@@ -1162,6 +1164,10 @@ function onOpenDatabaseTools() {
 
 function onOpenPreferences() {
   preferencesVisible.value = true;
+}
+
+function onOpenMcp() {
+  mcpVisible.value = true;
 }
 
 function onOpenLicense() {
@@ -3895,6 +3901,7 @@ onBeforeUnmount(() => {
         @system="onOpenSystemFunctions"
         @tools="onOpenDatabaseTools"
         @preferences="onOpenPreferences"
+        @mcp="onOpenMcp"
         @license="onOpenLicense"
         @ai="openAiAssistant()"
         @schema-doc="onOpenSchemaDoc"
@@ -4387,6 +4394,7 @@ onBeforeUnmount(() => {
       v-model="preferencesVisible"
       v-model:query-tabs-placement="queryTabsPlacement"
     />
+    <McpAccessDialog v-model="mcpVisible" />
     <LicenseDialog
       v-model="licenseVisible"
       :force="licenseForce"

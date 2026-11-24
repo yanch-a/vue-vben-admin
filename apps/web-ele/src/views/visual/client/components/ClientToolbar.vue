@@ -47,6 +47,8 @@ const emit = defineEmits<{
   tools: () => void;
   /** 将当前 SQL 提交为工单 */
   submitWorkOrder: () => void;
+  /** 打开 MCP AppKey 申请 */
+  mcp: () => void;
 }>();
 
 function onSystemCommand(cmd: string | number) {
@@ -133,6 +135,9 @@ function onSystemCommand(cmd: string | number) {
     </ElDropdown>
     <ElButton size="small" @click="emit('preferences')">
       {{ $tr('偏好设置') }}
+    </ElButton>
+    <ElButton size="small" @click="emit('mcp')">
+      {{ $tr('MCP 接入') }}
     </ElButton>
     <ElButton size="small" @click="emit('license')" :title="$tr('产品许可证 / License')">
       {{ $tr('许可证') }}
