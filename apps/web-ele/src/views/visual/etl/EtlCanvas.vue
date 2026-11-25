@@ -1,7 +1,8 @@
 <script lang="ts" setup>
 /**
  * ETL 工作区画布：一个画布显示工作区里的全部任务，每个任务是一个分组框，框内是它的步骤和连线。
- * 节点和分组都可以拖动；从节点右侧圆点拖到同一任务的另一节点即可连线；双击节点打开节点配置。
+ * 节点和分组都可以拖动；从节点右侧圆点拖到同一任务的另一节点即可连线。
+ * 双击步骤节点，或双击任务卡，都会打开节点配置抽屉。
  * 所有改动直接写回对应任务的 JSON，表单和 JSON 视图看到的是同一份数据。
  *
  * @author yanch
@@ -65,7 +66,9 @@ const emit = defineEmits<{
   redo: () => void;
   undo: () => void;
   deleteTask: (pipelineId: string) => void;
+  closeEditor: () => void;
   edit: (pipelineId: string, nodeId: string) => void;
+  editTask: (pipelineId: string) => void;
   enableTask: (pipelineId: string, enabled: boolean) => void;
   remove: (pipelineId: string, nodeId: string) => void;
   rename: (pipelineId: string, nodeId: string) => void;
@@ -285,10 +288,11 @@ function initGraph() {
   });
   graph.on('node:dblclick', ({ node }) => {
     const ref = cellRef(node);
-    if (ref?.kind === 'node') {
-      selectFromCanvas = ref.pipelineId !== props.activePipelineId;
-      emit('edit', ref.pipelineId, ref.nodeId!);
-    }
+    if (!ref) return;
+    selectFromCanvas = ref.pipelineId !== props.activePipelineId;
+    // 步骤节点打开自己；任务卡交给父级决定打开哪个节点（当前选中，否则第一个）。
+    if (ref.kind === 'node' && ref.nodeId) emit('edit', ref.pipelineId, ref.nodeId);
+    else if (ref.kind === 'group') emit('editTask', ref.pipelineId);
   });
   graph.on('node:moved', ({ node }) => onMoved(node));
   // 节点只显示一行标题，悬停时用原生提示显示完整名称、类型和数据源。
@@ -603,8 +607,15 @@ function removeSelected() {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && taskMenu.value) {
-    closeTaskMenu();
+  if (event.key === 'Escape') {
+    // 先关右键菜单。菜单没开时通知父级关节点抽屉；焦点在画布上时按键到不了抽屉。
+    if (taskMenu.value) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeTaskMenu();
+      return;
+    }
+    emit('closeEditor');
     return;
   }
   if (event.target !== containerRef.value) return;
@@ -738,6 +749,42 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="etl-canvas">
+    <div v-if="activePipeline" class="etl-canvas__taskbar">
+      <strong class="etl-canvas__taskname" :title="activePipeline.name || activePipeline.id">
+        {{ activePipeline.name || activePipeline.id }}
+      </strong>
+      <el-button
+        size="small"
+        :icon="VideoPlay"
+        :loading="running && !canStop"
+        :disabled="!!canStop"
+        :title="`${$tr('运行任务')}：${activePipeline.name || activePipeline.id}`"
+        @click="emit('run', activePipeline.id)"
+      >
+        {{ $tr('运行') }}
+      </el-button>
+      <el-button
+        v-if="canStop"
+        size="small"
+        type="danger"
+        :icon="VideoPause"
+        :loading="stopLoading"
+        :disabled="stopLoading"
+        :title="$tr('停止当前任务运行')"
+        @click="emit('stop')"
+      >
+        {{ $tr('停止') }}
+      </el-button>
+      <el-button size="small" @click="emit('enableTask', activePipeline.id, activePipeline.enabled === false)">
+        {{ $tr(activePipeline.enabled === false ? '启用' : '停用') }}
+      </el-button>
+      <el-button size="small" type="danger" plain @click="emit('deleteTask', activePipeline.id)">
+        {{ $tr('删除') }}
+      </el-button>
+      <el-button size="small" @click="emit('renameTask', activePipeline.id)">
+        {{ $tr('改名') }}
+      </el-button>
+    </div>
     <div class="etl-canvas__toolbar">
       <el-dropdown trigger="click" :disabled="!activePipeline" @command="(type: string) => emit('add', type)">
         <el-button size="small" type="primary" :icon="Plus" :disabled="!activePipeline">
@@ -763,28 +810,6 @@ onBeforeUnmount(() => {
       <el-button size="small" :icon="Delete" :disabled="!selectedEdge && !selectedId" @click="removeSelected">
         {{ $tr(selectedEdge ? '删除连线' : '删除节点') }}
       </el-button>
-            <el-button
-        size="small"
-        :icon="VideoPlay"
-        :loading="running && !canStop"
-        :disabled="!activePipeline || !!canStop"
-        :title="activePipeline ? `${$tr('运行任务')}：${activePipeline.name || activePipeline.id}` : ''"
-        @click="activePipeline && emit('run', activePipeline.id)"
-      >
-        {{ $tr('运行') }}
-      </el-button>
-      <el-button
-        v-if="canStop"
-        size="small"
-        type="danger"
-        :icon="VideoPause"
-        :loading="stopLoading"
-        :disabled="stopLoading"
-        :title="$tr('停止当前任务运行')"
-        @click="emit('stop')"
-      >
-        {{ $tr('停止') }}
-      </el-button>
       <div class="etl-canvas__search">
         <el-input
           v-model="keyword"
@@ -802,7 +827,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <div class="etl-canvas__hint">
-      {{ $tr('双击节点编辑；从节点右侧圆点拖到同一任务的另一节点连线；拖动任务标题栏移动整个任务；空白处拖动平移，滚轮缩放。') }}
+      {{ $tr('双击任务卡或节点编辑；从节点右侧圆点拖到同一任务的另一节点连线；拖动任务标题栏移动整个任务；空白处拖动平移，滚轮缩放。') }}
     </div>
     <div class="etl-canvas__body">
       <div ref="containerRef" class="etl-canvas__graph" tabindex="0" @keydown="onKeydown" @contextmenu.prevent></div>
@@ -811,7 +836,7 @@ onBeforeUnmount(() => {
         class="etl-canvas__menu"
         role="menu"
         :style="{ left: `${taskMenu.x}px`, top: `${taskMenu.y}px` }"
-        @keydown.esc="closeTaskMenu"
+        @keydown.esc.stop="closeTaskMenu"
       >
         <div class="etl-canvas__menu-title">{{ taskMenuTitle }}</div>
         <template v-if="taskMenu.kind === 'node'">
@@ -837,6 +862,9 @@ onBeforeUnmount(() => {
 <style scoped>
 /* 不再用 100vh 估算高度：由父级 flex 撑满剩余空间，底部不留白、不出页面滚动条。 */
 .etl-canvas { position: relative; display: flex; flex: 1 1 auto; flex-direction: column; box-sizing: border-box; min-height: 0; height: 100%; border: 1px solid var(--el-border-color-lighter); border-radius: 6px; overflow: hidden; }
+.etl-canvas__taskbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--el-border-color-lighter); background: var(--el-fill-color-lighter); }
+.etl-canvas__taskbar :deep(.el-button + .el-button) { margin-left: 0; }
+.etl-canvas__taskname { min-width: 0; max-width: 280px; margin-right: 4px; overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .etl-canvas__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--el-border-color-lighter); background: var(--el-bg-color); }
 .etl-canvas__toolbar :deep(.el-button + .el-button) { margin-left: 0; }
 .etl-canvas__search { display: flex; align-items: center; gap: 4px; margin-left: auto; }

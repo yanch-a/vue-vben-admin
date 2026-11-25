@@ -32,6 +32,10 @@ import {
   MoreFilled,
   MagicStick,
   Sort,
+  EditPen,
+  Delete,
+  SwitchButton,
+  Rank,
 } from '@element-plus/icons-vue';
 import type {
   EtlConnectionOption,
@@ -294,6 +298,37 @@ const unpublishedScheduleHint = computed(() => {
   if (!row || Number(row.publishedVersion || 0) < 1) return false;
   return row.status === 'DRAFT' || dirty.value;
 });
+const SCHEDULE_HINT_DISMISS_KEY = 'lemon-etl-schedule-hint-dismissed';
+/** 关掉提示后记住「工作区 + 已发布版本」。再次发布并改草稿后，版本号变了会重新出现。 */
+function loadDismissedScheduleHints() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SCHEDULE_HINT_DISMISS_KEY) || '[]');
+    if (Array.isArray(raw)) return new Set(raw.map(String).filter(Boolean));
+  } catch {
+    /* 本地记录损坏时当作没关过，提示仍可关闭。 */
+  }
+  return new Set<string>();
+}
+const dismissedScheduleHints = ref(loadDismissedScheduleHints());
+function scheduleHintToken() {
+  const row = activeWorkspace.value;
+  if (!row?.id) return '';
+  return `${row.id}:${Number(row.publishedVersion || 0)}`;
+}
+const showPublishScheduleHint = computed(() => {
+  const token = scheduleHintToken();
+  return unpublishedScheduleHint.value && !!token && !dismissedScheduleHints.value.has(token);
+});
+function dismissPublishScheduleHint() {
+  const token = scheduleHintToken();
+  if (!token) return;
+  const list = [...dismissedScheduleHints.value, token].filter(
+    (item, index, all) => all.indexOf(item) === index,
+  );
+  const kept = list.slice(-40);
+  dismissedScheduleHints.value = new Set(kept);
+  localStorage.setItem(SCHEDULE_HINT_DISMISS_KEY, JSON.stringify(kept));
+}
 /**
  * 相对上次保存到数据库的草稿，内容有变化的任务 ID。
  * 只比较任务自身；其它任务未改时不标黄。
@@ -753,15 +788,41 @@ const EDITOR_VIEW_OPTIONS = [
   { label: 'JSON', value: 'json' },
 ] as const;
 const currentEditorView = computed(() => (editorMode.value === 'json' ? 'json' : stepsView.value));
-const NODE_DRAWER_WIDTH_KEY = 'lemon-etl-node-drawer-width';
+const NODE_DRAWER_WIDTH_KEY = 'lemon-etl-node-drawer-width-v2';
 const NODE_DRAWER_MIN_WIDTH = 360;
-const NODE_DRAWER_DEFAULT_WIDTH = 1000;
-function clampNodeDrawerWidth(width: number) {
-  const max = Math.max(NODE_DRAWER_MIN_WIDTH, Math.floor(window.innerWidth * 0.9));
-  return Math.min(max, Math.max(NODE_DRAWER_MIN_WIDTH, Math.round(width) || NODE_DRAWER_DEFAULT_WIDTH));
+/** 没拖过宽度时，抽屉占当前视口的 70%，双击边缘也回到这个比例。 */
+function defaultNodeDrawerWidth() {
+  return Math.round(window.innerWidth * 0.7);
 }
-const nodeDrawerWidth = ref(clampNodeDrawerWidth(Number(localStorage.getItem(NODE_DRAWER_WIDTH_KEY)) || NODE_DRAWER_DEFAULT_WIDTH));
-const nodeDrawerStyle = computed(() => ({ '--etl-node-drawer-width': `${nodeDrawerWidth.value}px` }));
+function clampNodeDrawerWidth(width: number) {
+  const max = Math.max(NODE_DRAWER_MIN_WIDTH, Math.floor(window.innerWidth * 0.92));
+  const fallback = defaultNodeDrawerWidth();
+  return Math.min(max, Math.max(NODE_DRAWER_MIN_WIDTH, Math.round(width) || fallback));
+}
+const nodeDrawerWidth = ref(
+  clampNodeDrawerWidth(Number(localStorage.getItem(NODE_DRAWER_WIDTH_KEY)) || defaultNodeDrawerWidth()),
+);
+const DRAWER_NAV_WIDTH_KEY = 'lemon-etl-drawer-nav-width';
+const DRAWER_NAV_MIN_WIDTH = 168;
+const DRAWER_NAV_DEFAULT_WIDTH = 220;
+/** 节点列表最宽不超过抽屉的 45%，避免把编辑区挤没。 */
+function clampDrawerNavWidth(width: number) {
+  const max = Math.max(DRAWER_NAV_MIN_WIDTH, Math.floor(nodeDrawerWidth.value * 0.45));
+  return Math.min(max, Math.max(DRAWER_NAV_MIN_WIDTH, Math.round(width) || DRAWER_NAV_DEFAULT_WIDTH));
+}
+const drawerNavWidth = ref(
+  clampDrawerNavWidth(Number(localStorage.getItem(DRAWER_NAV_WIDTH_KEY)) || DRAWER_NAV_DEFAULT_WIDTH),
+);
+const nodeDrawerStyle = computed(() => ({
+  '--etl-node-drawer-width': `${nodeDrawerWidth.value}px`,
+  '--etl-drawer-nav-width': `${drawerNavWidth.value}px`,
+}));
+const drawerNodeIndex = computed(() => {
+  const nodes = pipeline.value?.nodes || [];
+  const index = nodes.findIndex((item) => item.id === selectedNodeId.value);
+  if (index < 0 || !nodes.length) return '';
+  return `${index + 1} / ${nodes.length}`;
+});
 /** 拖动抽屉左边缘调整宽度，松开后记住。 */
 function startNodeDrawerResize(event: PointerEvent) {
   event.preventDefault();
@@ -783,8 +844,305 @@ function startNodeDrawerResize(event: PointerEvent) {
   window.addEventListener('pointercancel', stop);
 }
 function resetNodeDrawerWidth() {
-  nodeDrawerWidth.value = clampNodeDrawerWidth(NODE_DRAWER_DEFAULT_WIDTH);
-  localStorage.setItem(NODE_DRAWER_WIDTH_KEY, String(nodeDrawerWidth.value));
+  localStorage.removeItem(NODE_DRAWER_WIDTH_KEY);
+  nodeDrawerWidth.value = clampNodeDrawerWidth(defaultNodeDrawerWidth());
+}
+/** 抽屉变窄时，节点列表跟着收回，避免盖住编辑区。 */
+watch(nodeDrawerWidth, () => {
+  const next = clampDrawerNavWidth(drawerNavWidth.value);
+  if (next !== drawerNavWidth.value) drawerNavWidth.value = next;
+});
+/** 拖动节点列表右边缘。列表固定在抽屉左侧，编辑区在右侧滚动。 */
+function startDrawerNavResize(event: PointerEvent) {
+  event.preventDefault();
+  const move = (next: PointerEvent) => {
+    const drawerLeft = window.innerWidth - nodeDrawerWidth.value;
+    drawerNavWidth.value = clampDrawerNavWidth(next.clientX - drawerLeft);
+  };
+  const stop = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', stop);
+    window.removeEventListener('pointercancel', stop);
+    document.body.style.userSelect = '';
+    document.body.style.cursor = '';
+    localStorage.setItem(DRAWER_NAV_WIDTH_KEY, String(drawerNavWidth.value));
+  };
+  document.body.style.userSelect = 'none';
+  document.body.style.cursor = 'col-resize';
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', stop);
+  window.addEventListener('pointercancel', stop);
+}
+function resetDrawerNavWidth() {
+  drawerNavWidth.value = clampDrawerNavWidth(DRAWER_NAV_DEFAULT_WIDTH);
+  localStorage.setItem(DRAWER_NAV_WIDTH_KEY, String(drawerNavWidth.value));
+}
+/** 抽屉打开时点左侧节点，只换当前步骤，不关抽屉。 */
+function selectDrawerNode(nodeId: string) {
+  if (!nodeId || nodeId === selectedNodeId.value) return;
+  selectedNodeId.value = nodeId;
+  nextTick(() => {
+    document.querySelector('.canvas-node-nav__item.active')?.scrollIntoView({ block: 'nearest' });
+  });
+}
+function onDrawerNavKey(event: KeyboardEvent) {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  const nodes = pipeline.value?.nodes || [];
+  const index = nodes.findIndex((item) => item.id === selectedNodeId.value);
+  const next = event.key === 'ArrowDown' ? index + 1 : index - 1;
+  const target = nodes[next];
+  if (!target) return;
+  event.preventDefault();
+  selectDrawerNode(target.id);
+}
+
+const TASK_TABS_WIDTH_KEY = 'lemon-etl-tabs-width';
+const TASK_TABS_MIN_WIDTH = 180;
+const TASK_TABS_DEFAULT_WIDTH = 220;
+function clampTaskTabsWidth(width: number, limit = window.innerWidth) {
+  const max = Math.max(TASK_TABS_MIN_WIDTH, Math.min(480, Math.floor(limit * 0.46)));
+  return Math.min(max, Math.max(TASK_TABS_MIN_WIDTH, Math.round(width) || TASK_TABS_DEFAULT_WIDTH));
+}
+const taskTabsWidth = ref(
+  clampTaskTabsWidth(Number(localStorage.getItem(TASK_TABS_WIDTH_KEY)) || TASK_TABS_DEFAULT_WIDTH),
+);
+const taskLayoutStyle = computed(() => ({ '--etl-tabs-width': `${taskTabsWidth.value}px` }));
+/** 左右标签栏拖分隔线改宽度。上方标签是一整行，没有宽度可调。 */
+function startTaskTabsResize(event: PointerEvent) {
+  if (taskPosition.value !== 'left' && taskPosition.value !== 'right') return;
+  event.preventDefault();
+  const side = taskPosition.value;
+  const main = (event.currentTarget as HTMLElement | null)?.closest('.workspace-main');
+  const move = (next: PointerEvent) => {
+    const rect = main?.getBoundingClientRect();
+    if (!rect) return;
+    const width = side === 'left' ? next.clientX - rect.left : rect.right - next.clientX;
+    taskTabsWidth.value = clampTaskTabsWidth(width, rect.width);
+  };
+  const stop = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', stop);
+    window.removeEventListener('pointercancel', stop);
+    document.body.style.userSelect = '';
+    document.body.style.cursor = '';
+    localStorage.setItem(TASK_TABS_WIDTH_KEY, String(taskTabsWidth.value));
+  };
+  document.body.style.userSelect = 'none';
+  document.body.style.cursor = 'col-resize';
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', stop);
+  window.addEventListener('pointercancel', stop);
+}
+function resetTaskTabsWidth() {
+  taskTabsWidth.value = clampTaskTabsWidth(TASK_TABS_DEFAULT_WIDTH);
+  localStorage.setItem(TASK_TABS_WIDTH_KEY, String(taskTabsWidth.value));
+}
+
+type StepsDock = 'top' | 'left' | 'right';
+const STEPS_DOCK_KEY = 'lemon-etl-steps-dock';
+const STEPS_DOCK_WIDTH_KEY = 'lemon-etl-steps-dock-width';
+const STEPS_DOCK_MIN_WIDTH = 180;
+const STEPS_DOCK_DEFAULT_WIDTH = 260;
+const STEPS_DOCK_OPTIONS: { value: StepsDock; labelKey: string }[] = [
+  { value: 'top', labelKey: '上方' },
+  { value: 'left', labelKey: '左侧' },
+  { value: 'right', labelKey: '右侧' },
+];
+function loadStepsDock(): StepsDock {
+  const raw = localStorage.getItem(STEPS_DOCK_KEY);
+  return raw === 'left' || raw === 'right' || raw === 'top' ? raw : 'top';
+}
+function clampStepsDockWidth(width: number, limit = window.innerWidth) {
+  const max = Math.max(STEPS_DOCK_MIN_WIDTH, Math.min(460, Math.floor(limit * 0.46)));
+  return Math.min(max, Math.max(STEPS_DOCK_MIN_WIDTH, Math.round(width) || STEPS_DOCK_DEFAULT_WIDTH));
+}
+const stepsDock = ref<StepsDock>(loadStepsDock());
+const stepsDockWidth = ref(
+  clampStepsDockWidth(Number(localStorage.getItem(STEPS_DOCK_WIDTH_KEY)) || STEPS_DOCK_DEFAULT_WIDTH),
+);
+const stepsDockStyle = computed(() => ({ '--etl-steps-width': `${stepsDockWidth.value}px` }));
+function setStepsDock(next: StepsDock) {
+  stepsDock.value = next;
+  localStorage.setItem(STEPS_DOCK_KEY, next);
+  resultDockMenuOpen.value = false;
+}
+function startStepsDockResize(event: PointerEvent) {
+  if (stepsDock.value === 'top') return;
+  event.preventDefault();
+  const side = stepsDock.value;
+  const layout = (event.currentTarget as HTMLElement | null)?.closest('.editor-layout');
+  const move = (next: PointerEvent) => {
+    const rect = layout?.getBoundingClientRect();
+    if (!rect) return;
+    const width = side === 'left' ? next.clientX - rect.left : rect.right - next.clientX;
+    stepsDockWidth.value = clampStepsDockWidth(width, rect.width);
+  };
+  const stop = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', stop);
+    window.removeEventListener('pointercancel', stop);
+    document.body.style.userSelect = '';
+    document.body.style.cursor = '';
+    localStorage.setItem(STEPS_DOCK_WIDTH_KEY, String(stepsDockWidth.value));
+  };
+  document.body.style.userSelect = 'none';
+  document.body.style.cursor = 'col-resize';
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', stop);
+  window.addEventListener('pointercancel', stop);
+}
+function resetStepsDockWidth() {
+  stepsDockWidth.value = clampStepsDockWidth(STEPS_DOCK_DEFAULT_WIDTH);
+  localStorage.setItem(STEPS_DOCK_WIDTH_KEY, String(stepsDockWidth.value));
+}
+
+/**
+ * 名称行默认展开。点最右侧「…」选悬浮后，整行收起，
+ * 改名、启停、删除、运行放到四周，中间圆钮只负责拖动。
+ */
+const TASK_FLOAT_KEY = 'lemon-etl-task-float-radial';
+const TASK_FLOAT_SIZE = 132;
+type TaskFloatState = { docked: boolean; x: number; y: number };
+function loadTaskFloat(): TaskFloatState {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TASK_FLOAT_KEY) || '');
+    if (raw && typeof raw.docked === 'boolean') {
+      return { docked: raw.docked, x: Number(raw.x) || 0, y: Number(raw.y) || 0 };
+    }
+  } catch {
+    /* 没有记录时保持名称行，不直接进入悬浮。 */
+  }
+  return { docked: true, x: 0, y: 0 };
+}
+const taskFloat = ref<TaskFloatState>(loadTaskFloat());
+const taskRowMenuOpen = ref(false);
+/** 悬浮盘右键菜单。还原显示位置会回到名称行。 */
+const taskFloatContext = ref<{ x: number; y: number }>();
+let taskFloatObserver: ResizeObserver | undefined;
+let closeTaskFloatContext: ((event: MouseEvent) => void) | undefined;
+function clampTaskFloatPoint(x: number, y: number) {
+  const maxX = Math.max(8, window.innerWidth - TASK_FLOAT_SIZE - 8);
+  const maxY = Math.max(8, window.innerHeight - TASK_FLOAT_SIZE - 8);
+  return {
+    x: Math.min(maxX, Math.max(8, Math.round(x))),
+    y: Math.min(maxY, Math.max(8, Math.round(y))),
+  };
+}
+function saveTaskFloat() {
+  localStorage.setItem(TASK_FLOAT_KEY, JSON.stringify(taskFloat.value));
+}
+/** 窗口变化时把悬浮盘留在视口内；名称行模式不改位置。 */
+function syncDockedTaskFloat() {
+  if (!localStorage.getItem(NODE_DRAWER_WIDTH_KEY)) {
+    nodeDrawerWidth.value = clampNodeDrawerWidth(defaultNodeDrawerWidth());
+  }
+  if (taskFloat.value.docked) return;
+  const next = clampTaskFloatPoint(taskFloat.value.x, taskFloat.value.y);
+  if (next.x !== taskFloat.value.x || next.y !== taskFloat.value.y) {
+    taskFloat.value = { docked: false, ...next };
+    saveTaskFloat();
+  }
+}
+/** 第一次悬浮时放在名称行右下方；之后沿用上次拖到的位置。 */
+function enableTaskFloat() {
+  taskRowMenuOpen.value = false;
+  const saved = taskFloat.value;
+  const hasPlace = saved.x > 16 || saved.y > 16;
+  let pos = hasPlace ? clampTaskFloatPoint(saved.x, saved.y) : { x: 0, y: 0 };
+  if (!hasPlace) {
+    const header = document.querySelector<HTMLElement>('.etl-shell .pipeline-header');
+    const rect = header?.getBoundingClientRect();
+    pos = clampTaskFloatPoint(
+      rect ? rect.right - TASK_FLOAT_SIZE : window.innerWidth - TASK_FLOAT_SIZE - 24,
+      rect ? rect.bottom + 8 : 96,
+    );
+  }
+  taskFloat.value = { docked: false, ...pos };
+  saveTaskFloat();
+}
+/** 右键「还原显示位置」：收起悬浮盘，名称行重新出现。 */
+function dockTaskFloat() {
+  taskFloatContext.value = undefined;
+  taskFloat.value = { ...taskFloat.value, docked: true };
+  saveTaskFloat();
+}
+function openTaskFloatContext(event: MouseEvent) {
+  taskFloatContext.value = {
+    x: Math.max(8, Math.min(event.clientX, window.innerWidth - 168)),
+    y: Math.max(8, Math.min(event.clientY, window.innerHeight - 48)),
+  };
+  if (closeTaskFloatContext) {
+    window.removeEventListener('pointerdown', closeTaskFloatContext, true);
+  }
+  closeTaskFloatContext = (next: MouseEvent) => {
+    const target = next.target as HTMLElement | null;
+    if (target?.closest?.('.task-float-menu')) return;
+    taskFloatContext.value = undefined;
+    window.removeEventListener('pointerdown', closeTaskFloatContext!, true);
+    closeTaskFloatContext = undefined;
+  };
+  window.setTimeout(() => {
+    if (closeTaskFloatContext) window.addEventListener('pointerdown', closeTaskFloatContext, true);
+  }, 0);
+}
+/** 只在中间圆钮上拖动，松手后记住位置。 */
+function onTaskFloatPointerDown(event: PointerEvent) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  const startX = event.clientX;
+  const startY = event.clientY;
+  const originX = taskFloat.value.x;
+  const originY = taskFloat.value.y;
+  let dragged = false;
+  const move = (next: PointerEvent) => {
+    const dx = next.clientX - startX;
+    const dy = next.clientY - startY;
+    if (!dragged && Math.hypot(dx, dy) < 5) return;
+    dragged = true;
+    taskFloat.value = { docked: false, ...clampTaskFloatPoint(originX + dx, originY + dy) };
+  };
+  const stop = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', stop);
+    window.removeEventListener('pointercancel', stop);
+    document.body.style.cursor = '';
+    if (dragged) saveTaskFloat();
+  };
+  document.body.style.cursor = 'grabbing';
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', stop);
+  window.addEventListener('pointercancel', stop);
+}
+function togglePipelineEnabled() {
+  if (!pipeline.value) return;
+  pipeline.value.enabled = pipeline.value.enabled === false;
+}
+function runTaskFromFloat() {
+  if (showStopTaskRun.value) return;
+  void runPipeline();
+}
+function stopTaskFromFloat() {
+  void cancelLiveRun();
+}
+function deleteTaskFromFloat() {
+  void removePipeline();
+}
+function renameTaskFromFloat() {
+  if (!pipeline.value) return;
+  void renameCanvasTask(pipeline.value.id);
+}
+function bindTaskFloatObserver() {
+  taskFloatObserver?.disconnect();
+  if (typeof ResizeObserver === 'undefined') {
+    syncDockedTaskFloat();
+    return;
+  }
+  taskFloatObserver = new ResizeObserver(() => syncDockedTaskFloat());
+  const shell = document.querySelector('.etl-shell');
+  const scroll = document.querySelector('.workspace-main .task-scroll');
+  if (shell) taskFloatObserver.observe(shell);
+  if (scroll) taskFloatObserver.observe(scroll);
+  syncDockedTaskFloat();
 }
 const RUN_CONSOLE_HEIGHT_KEY = 'lemon-etl-run-console-height';
 const RUN_CONSOLE_MIN_HEIGHT = 80;
@@ -898,6 +1256,10 @@ watch(canvasEditorOpen, (open) => {
   // 打开抽屉前的修改先单独记一步；关闭时把剩下的修改并进这次编辑，再结束会话。
   commitDocHistory();
   historyKey = open ? `drawer-${++drawerSession}` : '';
+  if (!open) return;
+  nextTick(() => {
+    document.querySelector('.canvas-node-nav__item.active')?.scrollIntoView({ block: 'nearest' });
+  });
 });
 function applyDocHistory(next: EtlWorkspaceDocument | null) {
   if (!next) return;
@@ -946,6 +1308,37 @@ async function renameCanvasTask(pipelineId: string) {
 function editCanvasNode(pipelineId: string, nodeId: string) {
   selectCanvasCell(pipelineId, nodeId);
   canvasEditorOpen.value = true;
+}
+/** 双击任务卡：有选中节点就打开它，否则打开该任务的第一个节点。 */
+function editCanvasTask(pipelineId: string) {
+  const task = doc.value.pipelines.find((item) => item.id === pipelineId);
+  if (!task) return;
+  const selected = task.nodes.some((item) => item.id === selectedNodeId.value)
+    ? selectedNodeId.value
+    : '';
+  const nodeId = selected || task.nodes[0]?.id || '';
+  if (!nodeId) {
+    selectCanvasCell(pipelineId);
+    say('info', '这个任务还没有步骤');
+    return;
+  }
+  editCanvasNode(pipelineId, nodeId);
+}
+function closeCanvasDrawer() {
+  if (stepsView.value === 'canvas') canvasEditorOpen.value = false;
+}
+/**
+ * 画布焦点在图形上时，抽屉元素收不到按键。窗口冒泡阶段再关一次。
+ * 确认框、下拉和弹层先用自己的 Esc，这里不抢。
+ */
+function onCanvasDrawerEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented) return;
+  if (stepsView.value !== 'canvas' || !canvasEditorOpen.value) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest?.('.el-message-box, .el-overlay-dialog, .el-dialog, .el-popper, .etl-canvas__menu, .etl-step-context-menu, .task-float-menu')) {
+    return;
+  }
+  canvasEditorOpen.value = false;
 }
 async function removeCanvasNode(pipelineId: string, nodeId: string) {
   selectCanvasCell(pipelineId, nodeId);
@@ -4269,6 +4662,9 @@ onActivated(() => {
 onDeactivated(unbindSaveShortcut);
 onMounted(async () => {
   bindSaveShortcut();
+  bindTaskFloatObserver();
+  window.addEventListener('resize', syncDockedTaskFloat);
+  window.addEventListener('keydown', onCanvasDrawerEscape);
   refreshEtlDirtyIds();
   window.addEventListener('beforeunload', beforeUnload);
   document.addEventListener('visibilitychange', onDocumentVisible);
@@ -4291,8 +4687,15 @@ onMounted(async () => {
     loading.value = false;
   }
 });
+watch([stepsView, editorMode, sidebarOpen, activePipelineId], () => nextTick(syncDockedTaskFloat));
 onBeforeUnmount(() => {
   disconnectMappingResizeObserver();
+  taskFloatObserver?.disconnect();
+  if (closeTaskFloatContext) {
+    window.removeEventListener('pointerdown', closeTaskFloatContext, true);
+  }
+  window.removeEventListener('resize', syncDockedTaskFloat);
+  window.removeEventListener('keydown', onCanvasDrawerEscape);
   unbindSaveShortcut();
   pageAlive = false;
   const leavingPreviewId = previewRequestId;
@@ -4544,16 +4947,17 @@ onBeforeUnmount(() => {
         >{{ $tr('导出未完成 JSON 备份') }}</el-button
       >
       <el-alert
-        v-if="unpublishedScheduleHint && !syncBlocked && !mergeConflicts.length && !draftConflict"
+        v-if="showPublishScheduleHint && !syncBlocked && !mergeConflicts.length && !draftConflict"
         class="publish-schedule-hint"
         type="warning"
-        :closable="false"
+        closable
         show-icon
         :title="
           $tr(
             '定时任务仍按已发布版本执行。当前修改需要重新发布，并在定时计划里改用新版本后才会生效。',
           )
         "
+        @close="dismissPublishScheduleHint"
       />
       <div class="etl-body">
         <aside v-if="sidebarOpen" class="workspace-sidebar">
@@ -4665,6 +5069,7 @@ onBeforeUnmount(() => {
           v-if="activeWorkspace"
           class="workspace-main"
           :class="[`tasks-${taskPosition}`, { 'tabs-hidden': currentEditorView !== 'form' }]"
+          :style="taskLayoutStyle"
         >
           <!-- 画布和 JSON 视图已包含全部任务，不再显示任务标签栏；表单视图照旧。 -->
           <TaskTabs
@@ -4686,6 +5091,15 @@ onBeforeUnmount(() => {
             @enabled="setPipelineEnabled"
             @position="setTaskPosition"
           />
+          <div
+            v-show="currentEditorView === 'form' && taskPosition !== 'top'"
+            class="tabs-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            :title="$tr('拖动调整宽度，双击恢复默认')"
+            @pointerdown="startTaskTabsResize"
+            @dblclick="resetTaskTabsWidth"
+          ></div>
           <section class="task-content">
             <div class="task-scroll">
             <div v-if="editorMode === 'json'" class="json-panel">
@@ -4697,7 +5111,7 @@ onBeforeUnmount(() => {
               />
             </div>
             <template v-else-if="pipeline">
-              <div v-show="stepsView !== 'canvas'" class="pipeline-header">
+              <div v-show="stepsView !== 'canvas' && taskFloat.docked" class="pipeline-header">
                 <el-input
                   v-model="pipeline.name"
                   :placeholder="$tr('同步任务名称')"
@@ -4727,10 +5141,105 @@ onBeforeUnmount(() => {
                   @click="cancelLiveRun"
                   >{{ $tr('停止') }}</el-button
                 >
+                <div class="pipeline-header__more">
+                <el-popover
+                  v-model:visible="taskRowMenuOpen"
+                  trigger="click"
+                  :width="148"
+                  placement="bottom-end"
+                  popper-class="etl-task-row-popper"
+                >
+                  <template #reference>
+                    <el-button
+                      :icon="MoreFilled"
+                      :title="$tr('名称行选项')"
+                      :aria-label="$tr('名称行选项')"
+                    />
+                  </template>
+                  <button type="button" class="task-row-menu__item" @click="enableTaskFloat">
+                    {{ $tr('悬浮显示') }}
+                  </button>
+                </el-popover>
+                </div>
               </div>
+              <Teleport to="body">
+                <div
+                  v-if="stepsView !== 'canvas' && editorMode !== 'json' && !taskFloat.docked"
+                  class="task-float"
+                  role="toolbar"
+                  :aria-label="$tr('任务操作')"
+                  :style="{ left: `${taskFloat.x}px`, top: `${taskFloat.y}px` }"
+                  @contextmenu.prevent="openTaskFloatContext"
+                >
+                  <button
+                    type="button"
+                    class="task-float__action task-float__action--rename"
+                    :aria-label="$tr('改名')"
+                    :title="$tr('改名')"
+                    @click="renameTaskFromFloat"
+                  >
+                    <el-icon><EditPen /></el-icon>
+                  </button>
+                  <button
+                    type="button"
+                    class="task-float__action task-float__action--run"
+                    :aria-label="showStopTaskRun && canClickToolbarStop ? $tr('停止') : $tr('运行')"
+                    :title="showStopTaskRun && canClickToolbarStop ? $tr('停止当前任务运行') : $tr('运行')"
+                    :disabled="showStopTaskRun && !canClickToolbarStop"
+                    @click="showStopTaskRun && canClickToolbarStop ? stopTaskFromFloat() : runTaskFromFloat()"
+                  >
+                    <el-icon><VideoPause v-if="showStopTaskRun && canClickToolbarStop" /><VideoPlay v-else /></el-icon>
+                  </button>
+                  <button
+                    type="button"
+                    class="task-float__action task-float__action--delete"
+                    :aria-label="$tr('删除任务')"
+                    :title="$tr('删除任务')"
+                    @click="deleteTaskFromFloat"
+                  >
+                    <el-icon><Delete /></el-icon>
+                  </button>
+                  <button
+                    type="button"
+                    class="task-float__action task-float__action--enable"
+                    :class="{ 'is-off': pipeline.enabled === false }"
+                    :aria-label="pipeline.enabled === false ? $tr('启用') : $tr('停用')"
+                    :title="pipeline.enabled === false ? $tr('启用') : $tr('停用')"
+                    @click="togglePipelineEnabled"
+                  >
+                    <el-icon><SwitchButton /></el-icon>
+                  </button>
+                  <button
+                    type="button"
+                    class="task-float__drag"
+                    :aria-label="$tr('拖动调整位置')"
+                    :title="$tr('拖动调整位置')"
+                    @pointerdown="onTaskFloatPointerDown"
+                  >
+                    <el-icon><Rank /></el-icon>
+                  </button>
+                </div>
+                <div
+                  v-if="taskFloatContext"
+                  class="task-float-menu"
+                  role="menu"
+                  :style="{ left: `${taskFloatContext.x}px`, top: `${taskFloatContext.y}px` }"
+                  @click.stop
+                >
+                  <button type="button" role="menuitem" @click="dockTaskFloat">
+                    {{ $tr('还原显示位置') }}
+                  </button>
+                </div>
+              </Teleport>
+              <div
+                class="editor-layout"
+                :class="stepsView === 'canvas' ? 'is-canvas' : `steps-${stepsDock}`"
+                :style="stepsView === 'canvas' ? undefined : stepsDockStyle"
+              >
               <EtlCanvas
                 v-if="stepsView === 'canvas'"
                 ref="etlCanvasRef"
+                class="editor-layout__canvas"
                 :pipelines="doc.pipelines"
                 :active-pipeline-id="activePipelineId"
                 :running="running"
@@ -4751,20 +5260,23 @@ onBeforeUnmount(() => {
                 :subtitle-of="canvasNodeSubtitle"
                 @add="addStepCommand"
                 @edit="editCanvasNode"
+                @edit-task="editCanvasTask"
+                @close-editor="closeCanvasDrawer"
                 @remove="removeCanvasNode"
                 @rename="renameCanvasNode"
                 @move="moveCanvasNode"
                 @select="selectCanvasCell"
               />
               <div v-else class="flow-strip" :aria-label="$tr('步骤流水线')">
+                <div class="flow-strip__steps">
                 <div
                   v-for="(step, index) in pipeline.nodes"
                   :key="step.id"
                   class="flow-node"
                 >
-                  <span v-if="index > 0" class="flow-arrow" aria-hidden="true"
-                    >→</span
-                  >
+                  <span v-if="index > 0" class="flow-arrow" aria-hidden="true">{{
+                    stepsDock === 'top' ? '→' : '↓'
+                  }}</span>
                   <button
                     type="button"
                     class="step-item flow-step"
@@ -4792,6 +5304,8 @@ onBeforeUnmount(() => {
                     >
                   </button>
                 </div>
+                </div>
+                <div class="flow-strip__tools">
                 <el-dropdown trigger="click" @command="addStepCommand">
                   <el-button class="add-step-inline" :icon="Plus"
                     >{{ $tr('步骤') }}</el-button
@@ -4812,7 +5326,7 @@ onBeforeUnmount(() => {
                 <el-popover
                   v-model:visible="resultDockMenuOpen"
                   trigger="click"
-                  :width="168"
+                  :width="196"
                   placement="bottom-end"
                   popper-class="etl-result-dock-popper"
                 >
@@ -4820,16 +5334,36 @@ onBeforeUnmount(() => {
                     <el-button
                       :icon="MoreFilled"
                       class="result-dock-trigger"
-                      :title="$tr(resultDockMenuTitle)"
-                      :aria-label="$tr(resultDockMenuTitle)"
+                      :title="$tr('步骤条和结果位置')"
+                      :aria-label="$tr('步骤条和结果位置')"
                     />
                   </template>
                   <div
                     class="dock-menu"
                     role="menu"
-                    :aria-label="`${$tr('选择')}${resultDockMenuTitle}`"
+                    :aria-label="$tr('选择步骤条位置')"
                   >
-                    <div class="dock-menu__title">{{ $tr(resultDockMenuTitle) }}</div>
+                    <div class="dock-menu__title">{{ $tr('步骤条位置') }}</div>
+                    <div class="dock-icons" role="group" :aria-label="$tr('选择步骤条位置')">
+                      <button
+                        v-for="opt in STEPS_DOCK_OPTIONS"
+                        :key="opt.value"
+                        type="button"
+                        class="dock-icon"
+                        :class="{ active: stepsDock === opt.value }"
+                        :title="$tr(opt.labelKey)"
+                        :aria-label="$tr(opt.labelKey)"
+                        :aria-pressed="stepsDock === opt.value"
+                        role="menuitemradio"
+                        @click="setStepsDock(opt.value)"
+                      >
+                        <span class="dock-preview" :data-side="opt.value" aria-hidden="true">
+                          <span class="dock-preview__chrome" />
+                          <span class="dock-preview__panel" />
+                        </span>
+                      </button>
+                    </div>
+                    <div class="dock-menu__title dock-menu__title--follow">{{ $tr(resultDockMenuTitle) }}</div>
                     <div class="dock-icons" role="group">
                       <button
                         v-for="opt in RESULT_DOCK_OPTIONS"
@@ -4855,7 +5389,17 @@ onBeforeUnmount(() => {
                     </div>
                   </div>
                 </el-popover>
+                </div>
               </div>
+              <div
+                v-if="stepsView !== 'canvas' && stepsDock !== 'top'"
+                class="steps-resizer"
+                role="separator"
+                aria-orientation="vertical"
+                :title="$tr('拖动调整宽度，双击恢复默认')"
+                @pointerdown="startStepsDockResize"
+                @dblclick="resetStepsDockWidth"
+              ></div>
               <Teleport to="body">
                 <div
                   v-if="formStepMenu"
@@ -4882,11 +5426,6 @@ onBeforeUnmount(() => {
                   @pointerdown="startNodeDrawerResize"
                   @dblclick="resetNodeDrawerWidth"
                 ></div>
-                <div class="canvas-drawer-header" :style="nodeDrawerStyle">
-                  <strong>{{ $tr('编辑节点') }}：{{ canvasNodeTitle(node) }}</strong>
-                  <span>{{ $tr('修改会立即写入 JSON') }}</span>
-                  <el-button type="primary" size="small" @click="canvasEditorOpen = false">{{ $tr('完成') }}</el-button>
-                </div>
               </template>
               <div
                 v-if="node"
@@ -4896,6 +5435,80 @@ onBeforeUnmount(() => {
                 :style="stepsView === 'canvas' ? nodeDrawerStyle : undefined"
                 @keydown="onCanvasDrawerKey"
               >
+                <aside
+                  v-if="stepsView === 'canvas' && canvasEditorOpen"
+                  class="canvas-node-nav"
+                  :aria-label="$tr('切换节点')"
+                  @keydown="onDrawerNavKey"
+                >
+                  <div class="canvas-node-nav__title">{{ $tr('节点') }}</div>
+                  <button
+                    v-for="(step, index) in pipeline.nodes"
+                    :key="step.id"
+                    type="button"
+                    class="canvas-node-nav__item"
+                    :class="{
+                      active: selectedNodeId === step.id,
+                      disabled: step.enabled === false,
+                    }"
+                    :aria-current="selectedNodeId === step.id ? 'true' : undefined"
+                    @click="selectDrawerNode(step.id)"
+                  >
+                    <span class="canvas-node-nav__index">{{ index + 1 }}</span>
+                    <span class="canvas-node-nav__text">
+                      <strong>{{ $tr(step.name || stepTitle(step)) }}</strong>
+                      <small>{{ $tr(stepTitle(step)) }}</small>
+                    </span>
+                  </button>
+                </aside>
+                <div
+                  v-if="stepsView === 'canvas' && canvasEditorOpen"
+                  class="canvas-node-nav-resizer"
+                  role="separator"
+                  aria-orientation="vertical"
+                  :title="$tr('拖动调整宽度，双击恢复默认')"
+                  @pointerdown="startDrawerNavResize"
+                  @dblclick="resetDrawerNavWidth"
+                ></div>
+                <div v-if="stepsView === 'canvas' && canvasEditorOpen" class="canvas-drawer-header">
+                  <!-- 任务操作放在标题最前：运行、启停、删除、改名，作用在当前任务上。 -->
+                  <div class="canvas-drawer-actions">
+                    <el-button
+                      size="small"
+                      :icon="VideoPlay"
+                      :loading="running && !showStopTaskRun"
+                      :disabled="showStopTaskRun"
+                      @click="runCanvasTask(pipeline.id)"
+                    >
+                      {{ $tr('运行') }}
+                    </el-button>
+                    <el-button
+                      v-if="showStopTaskRun && canClickToolbarStop"
+                      size="small"
+                      type="danger"
+                      :icon="VideoPause"
+                      :loading="cancelBusy"
+                      :disabled="cancelBusy"
+                      :title="$tr('停止当前任务运行')"
+                      @click="cancelLiveRun"
+                    >
+                      {{ $tr('停止') }}
+                    </el-button>
+                    <el-button size="small" @click="setPipelineEnabled(pipeline.id, pipeline.enabled === false)">
+                      {{ $tr(pipeline.enabled === false ? '启用' : '停用') }}
+                    </el-button>
+                    <el-button size="small" type="danger" plain @click="removePipeline(pipeline.id)">
+                      {{ $tr('删除') }}
+                    </el-button>
+                    <el-button size="small" @click="renameCanvasTask(pipeline.id)">
+                      {{ $tr('改名') }}
+                    </el-button>
+                  </div>
+                  <strong>{{ $tr('编辑节点') }}：{{ canvasNodeTitle(node) }}</strong>
+                  <span v-if="drawerNodeIndex" class="canvas-drawer-index">{{ drawerNodeIndex }}</span>
+                  <span>{{ $tr('修改会立即写入 JSON') }}</span>
+                  <el-button type="primary" size="small" @click="canvasEditorOpen = false">{{ $tr('完成') }}</el-button>
+                </div>
                 <section class="step-editor">
                   <div class="step-header">
                     <el-input
@@ -5531,7 +6144,12 @@ onBeforeUnmount(() => {
                   />
                 </aside>
               </div>
-              <el-empty v-else :description="$tr('添加一个查询步骤开始配置')" />
+              <el-empty
+                v-else
+                class="editor-layout__placeholder"
+                :description="$tr('添加一个查询步骤开始配置')"
+              />
+              </div>
             </template>
             <el-empty v-else :description="$tr('添加同步任务开始配置')"
               ><el-button type="primary" @click="addPipeline()"
@@ -5905,13 +6523,18 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .editor-view-switch { flex: none; }
-.canvas-drawer-resizer { position: fixed; top: 0; bottom: 0; right: calc(min(var(--etl-node-drawer-width), 90vw) - 4px); z-index: 1502; width: 8px; cursor: col-resize; touch-action: none; }
+.canvas-drawer-resizer { position: fixed; top: 0; bottom: 0; right: calc(min(var(--etl-node-drawer-width), 92vw) - 4px); z-index: 1502; width: 8px; cursor: col-resize; touch-action: none; }
 .canvas-drawer-resizer::after { content: ''; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background 0.15s; }
 .canvas-drawer-resizer:hover::after { background: var(--el-color-primary); }
 .canvas-drawer-mask { position: fixed; inset: 0; z-index: 1500; background: rgb(0 0 0 / 30%); }
-.canvas-drawer-header { position: fixed; top: 0; right: 0; z-index: 1501; display: flex; gap: 12px; align-items: center; box-sizing: border-box; width: min(var(--etl-node-drawer-width, 1000px), 90vw); height: 52px; padding: 0 16px; background: var(--el-bg-color); border-bottom: 1px solid var(--el-border-color-lighter); }
-.canvas-drawer-header span { flex: 1; color: var(--el-text-color-secondary); font-size: 12px; }
-.step-split.canvas-node-drawer { position: fixed; top: 52px; right: 0; bottom: 0; z-index: 1501; box-sizing: border-box; width: min(var(--etl-node-drawer-width, 1000px), 90vw); margin: 0; padding: 12px 16px; overflow: auto; background: var(--el-bg-color); box-shadow: var(--el-box-shadow-dark); }
+.canvas-drawer-header { position: fixed; top: 0; right: 0; z-index: 1501; display: flex; gap: 12px; align-items: center; box-sizing: border-box; width: min(var(--etl-node-drawer-width, 70vw), 92vw); height: 52px; padding: 0 16px; background: var(--el-bg-color); border-bottom: 1px solid var(--el-border-color-lighter); }
+.step-split.canvas-node-drawer > .canvas-drawer-header { position: relative; top: auto; right: auto; z-index: 1; width: auto; grid-column: 3 / -1; grid-row: 1; }
+.canvas-drawer-header strong { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-drawer-header span { flex: 1; min-width: 0; color: var(--el-text-color-secondary); font-size: 12px; }
+.canvas-drawer-header .canvas-drawer-index { flex: none; font-variant-numeric: tabular-nums; }
+.canvas-drawer-actions { display: flex; flex: none; gap: 6px; align-items: center; }
+.canvas-drawer-actions :deep(.el-button + .el-button) { margin-left: 0; }
+.step-split.canvas-node-drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 1501; box-sizing: border-box; width: min(var(--etl-node-drawer-width, 70vw), 92vw); margin: 0; padding: 0; overflow: hidden; background: var(--el-bg-color); box-shadow: var(--el-box-shadow-dark); }
 :global(.etl-runs-drawer) {
   color: var(--el-text-color-primary);
 }
@@ -5986,6 +6609,15 @@ onBeforeUnmount(() => {
   flex: none;
   margin: 0;
   border-radius: 0;
+}
+.publish-schedule-hint :deep(.el-alert__content) {
+  padding-right: 18px;
+}
+.publish-schedule-hint :deep(.el-alert__close-btn) {
+  top: 50%;
+  right: 12px;
+  font-size: 16px;
+  transform: translateY(-50%);
 }
 .toolbar-nav {
   flex: 1;
@@ -6199,13 +6831,13 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 .workspace-main.tasks-left {
-  grid-template-areas: 'tabs editor';
-  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-areas: 'tabs handle editor';
+  grid-template-columns: var(--etl-tabs-width, 220px) 6px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
 }
 .workspace-main.tasks-right {
-  grid-template-areas: 'editor tabs';
-  grid-template-columns: minmax(0, 1fr) 220px;
+  grid-template-areas: 'editor handle tabs';
+  grid-template-columns: minmax(0, 1fr) 6px var(--etl-tabs-width, 220px);
   grid-template-rows: minmax(0, 1fr);
 }
 .workspace-main.tasks-left .workspace-tabs,
@@ -6213,6 +6845,281 @@ onBeforeUnmount(() => {
   height: 100%;
   overflow: hidden;
 }
+.tabs-resizer,
+.steps-resizer,
+.canvas-node-nav-resizer {
+  position: relative;
+  touch-action: none;
+  cursor: col-resize;
+}
+.tabs-resizer { grid-area: handle; }
+.tabs-resizer::after,
+.steps-resizer::after,
+.canvas-node-nav-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.15s;
+}
+.tabs-resizer:hover::after,
+.steps-resizer:hover::after,
+.canvas-node-nav-resizer:hover::after {
+  background: var(--el-color-primary);
+}
+.editor-layout {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+}
+.editor-layout.steps-top {
+  grid-template-areas: 'strip' 'main';
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+.editor-layout.steps-left {
+  grid-template-areas: 'strip handle main';
+  grid-template-columns: var(--etl-steps-width, 260px) 6px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.editor-layout.steps-right {
+  grid-template-areas: 'main handle strip';
+  grid-template-columns: minmax(0, 1fr) 6px var(--etl-steps-width, 260px);
+  grid-template-rows: minmax(0, 1fr);
+}
+.editor-layout.is-canvas {
+  grid-template-areas: 'main';
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.editor-layout > .flow-strip { grid-area: strip; min-width: 0; min-height: 0; }
+.editor-layout > .steps-resizer { grid-area: handle; }
+.editor-layout:not(.is-canvas) > .step-split,
+.editor-layout:not(.is-canvas) > .editor-layout__placeholder {
+  grid-area: main;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+.editor-layout.is-canvas > .editor-layout__canvas,
+.editor-layout.is-canvas > .step-split,
+.editor-layout.is-canvas > .canvas-drawer-mask,
+.editor-layout.is-canvas > .canvas-drawer-resizer,
+.editor-layout.is-canvas > .canvas-drawer-header {
+  grid-area: main;
+}
+.editor-layout__canvas { min-height: 0; height: 100%; }
+.editor-layout__placeholder {
+  display: grid;
+  place-items: center;
+}
+.flow-strip__steps {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.flow-strip__tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.editor-layout.steps-left > .flow-strip,
+.editor-layout.steps-right > .flow-strip {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  height: 100%;
+  overflow: hidden;
+  border-bottom: 0;
+}
+.editor-layout.steps-left > .flow-strip { border-right: 1px solid var(--el-border-color-light); }
+.editor-layout.steps-right > .flow-strip { border-left: 1px solid var(--el-border-color-light); }
+.editor-layout.steps-left .flow-strip__steps,
+.editor-layout.steps-right .flow-strip__steps {
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  overflow: auto;
+  min-height: 0;
+}
+.editor-layout.steps-left .flow-strip__tools,
+.editor-layout.steps-right .flow-strip__tools {
+  margin-left: 0;
+  margin-top: auto;
+  flex-direction: column;
+  align-items: stretch;
+}
+.editor-layout.steps-left .flow-arrow,
+.editor-layout.steps-right .flow-arrow { text-align: center; }
+.editor-layout.steps-left .flow-step,
+.editor-layout.steps-right .flow-step { max-width: none; width: 100%; }
+.editor-layout.steps-left .result-dock-trigger,
+.editor-layout.steps-right .result-dock-trigger,
+.editor-layout.steps-left .add-step-inline,
+.editor-layout.steps-right .add-step-inline { margin-left: 0; width: 100%; }
+/* 悬浮盘约 132px：四周图标按钮，中间小圆拖动。 */
+.task-float {
+  position: fixed;
+  z-index: 1800;
+  width: 132px;
+  height: 132px;
+  pointer-events: none;
+}
+.task-float::before {
+  content: '';
+  position: absolute;
+  inset: 8px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--el-bg-color) 86%, transparent);
+  box-shadow: var(--el-box-shadow-light);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+.task-float__action,
+.task-float__drag {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--el-bg-color);
+  pointer-events: auto;
+}
+.task-float__action {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--el-border-color-light);
+  color: var(--el-text-color-primary);
+  font-size: 16px;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 8%);
+  cursor: pointer;
+}
+.task-float__action:hover:not(:disabled) {
+  border-color: var(--el-color-primary);
+  color: var(--el-color-primary);
+}
+.task-float__action:disabled {
+  color: var(--el-text-color-disabled);
+  cursor: not-allowed;
+}
+.task-float__action--rename { left: 50%; top: 0; transform: translateX(-50%); }
+.task-float__action--enable { right: 0; top: 50%; transform: translateY(-50%); }
+.task-float__action--delete { left: 50%; bottom: 0; transform: translateX(-50%); color: var(--el-color-danger); }
+.task-float__action--run { left: 0; top: 50%; transform: translateY(-50%); color: var(--el-color-primary); }
+.task-float__action--delete:hover:not(:disabled) { color: var(--el-color-danger); border-color: var(--el-color-danger); }
+.task-float__action--enable.is-off { color: var(--el-color-warning); border-color: var(--el-color-warning); }
+.task-float__drag {
+  left: 50%;
+  top: 50%;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--el-color-primary-light-5);
+  color: var(--el-color-primary);
+  font-size: 16px;
+  box-shadow: var(--el-box-shadow-lighter);
+  transform: translate(-50%, -50%);
+  cursor: grab;
+  touch-action: none;
+}
+.task-float__drag:hover { background: var(--el-color-primary-light-9); }
+.task-float-menu {
+  position: fixed;
+  z-index: 1900;
+  min-width: 148px;
+  padding: 4px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 8px;
+  background: var(--el-bg-color-overlay);
+  box-shadow: var(--el-box-shadow-light);
+}
+.task-float-menu button {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--el-text-color-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.task-float-menu button:hover { background: var(--el-fill-color-light); }
+.pipeline-header__more { margin-left: auto; }
+.pipeline-header__more .el-button { padding: 8px; }
+.canvas-node-nav {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px;
+  border-right: 1px solid var(--el-border-color-lighter);
+  background: var(--el-fill-color-lighter);
+}
+.canvas-node-nav__title {
+  margin-bottom: 8px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.canvas-node-nav__item {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.canvas-node-nav__item.active {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+}
+.canvas-node-nav__item.disabled { opacity: 0.55; }
+.canvas-node-nav__index {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--el-fill-color);
+  font-size: 12px;
+  line-height: 22px;
+  text-align: center;
+}
+.canvas-node-nav__item.active .canvas-node-nav__index {
+  background: var(--el-color-primary);
+  color: var(--el-color-white);
+}
+.canvas-node-nav__text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.canvas-node-nav__text strong,
+.canvas-node-nav__text small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.canvas-node-nav__text small { color: var(--el-text-color-secondary); }
+.canvas-node-nav-resizer { grid-column: 2; grid-row: 1; min-height: 0; }
 /* 画布和 JSON 视图隐藏标签栏后，不论标签栏在哪一侧都只留编辑区，避免空出 220px 的侧栏。 */
 .workspace-main.tabs-hidden.tabs-hidden {
   grid-template-areas: 'editor';
@@ -6435,10 +7342,10 @@ button.step-item.flow-step {
   height: 100%;
   overflow: auto;
   box-sizing: border-box;
-  padding: 20px;
+  padding: 10px 20px;
 }
 .step-header {
-  margin-bottom: 20px;
+  margin-bottom: 10px;
 }
 .step-header > .el-input {
   max-width: 320px;
@@ -6796,7 +7703,7 @@ button.step-item.flow-step {
     border-top: 1px solid var(--el-border-color-light);
   }
   .step-editor {
-    padding: 14px;
+    padding: 10px;
   }
   .head-help {
     display: none;
@@ -6808,10 +7715,59 @@ button.step-item.flow-step {
     width: 140px;
   }
 }
+/* 抽屉里的节点列表固定在左侧，编辑区和预览在剩下的格子里各自滚动。 */
+.step-split.canvas-node-drawer.result-right,
+.step-split.canvas-node-drawer.result-hidden,
+.step-split.canvas-node-drawer.result-bottom {
+  grid-template-columns: var(--etl-drawer-nav-width, 220px) 6px minmax(0, 1fr);
+  grid-template-rows: 52px minmax(0, 1fr);
+}
+.step-split.canvas-node-drawer.result-right {
+  grid-template-columns: var(--etl-drawer-nav-width, 220px) 6px minmax(240px, 1.15fr) minmax(200px, 0.9fr);
+}
+.step-split.canvas-node-drawer.result-bottom {
+  grid-template-rows: 52px minmax(0, 1.15fr) minmax(140px, 0.85fr);
+}
+.step-split.canvas-node-drawer .canvas-node-nav,
+.step-split.canvas-node-drawer .canvas-node-nav-resizer {
+  grid-row: 1 / -1;
+}
+.step-split.canvas-node-drawer .step-editor {
+  grid-column: 3;
+  grid-row: 2;
+}
+.step-split.canvas-node-drawer.result-right .step-result {
+  grid-column: 4;
+  grid-row: 2;
+  border-top: 0;
+  border-left: 1px solid var(--el-border-color-light);
+}
+.step-split.canvas-node-drawer.result-bottom .step-result {
+  grid-column: 3;
+  grid-row: 3;
+}
 </style>
 
 <!-- 结果区三点菜单挂到 body，样式需非 scoped -->
 <style>
+.etl-task-row-popper.el-popover {
+  padding: 6px !important;
+  min-width: 0 !important;
+}
+.etl-task-row-popper .task-row-menu__item {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--el-text-color-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.etl-task-row-popper .task-row-menu__item:hover {
+  background: var(--el-fill-color-light);
+}
 .etl-result-dock-popper.el-popover {
   padding: 10px 12px !important;
   min-width: 0 !important;
@@ -6868,6 +7824,21 @@ button.step-item.flow-step {
   position: absolute;
   background: var(--el-color-primary);
   opacity: 0.85;
+}
+.etl-result-dock-popper .dock-menu__title--follow {
+  margin-top: 12px;
+}
+.etl-result-dock-popper .dock-preview[data-side='top'] .dock-preview__panel {
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 6px;
+}
+.etl-result-dock-popper .dock-preview[data-side='left'] .dock-preview__panel {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 8px;
 }
 .etl-result-dock-popper .dock-preview[data-side='right'] .dock-preview__panel {
   top: 0;

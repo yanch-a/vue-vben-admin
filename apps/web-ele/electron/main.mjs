@@ -400,7 +400,7 @@ function attachShellShortcuts(webContents) {
 
 /**
  * 折叠或展开服务端标签栏，并写回本机偏好。
- * 折叠后仍保留一条纤细条，便于一键恢复。
+ * 折叠后仍保留一条纤细条：已连接的环境都列在条上，单击即可切换，不必先展开整栏。
  */
 async function setTabBarCollapsed(collapsed) {
   tabBarCollapsed = collapsed === true;

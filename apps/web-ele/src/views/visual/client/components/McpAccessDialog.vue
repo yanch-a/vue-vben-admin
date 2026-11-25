@@ -135,7 +135,7 @@ function statusText(row: any) {
         <ElButton @click="copyText(endpoint)">{{ $tr('复制') }}</ElButton>
       </div>
       <p class="hint">
-        {{ $tr('模型工具如果不在这台浏览器里，请把地址改成它能访问到的数据库服务，例如 http://服务器:7806/lmdb/mcp。请求头使用 Authorization: Bearer <AppKey>。') }}
+        {{ $tr('模型工具如果不在这台浏览器里，请把地址改成它能访问到的数据库服务，例如 http://服务器:7806/lmdb/mcp。请求头使用 Authorization: Bearer AppKey。') }}
       </p>
 
       <ElAlert

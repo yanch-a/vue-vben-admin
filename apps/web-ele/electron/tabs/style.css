@@ -9,9 +9,6 @@ html[data-theme='dark'] {
   --tab-active-fg: #f8fafc;
   --muted: #94a3b8;
   --hover-bg: rgb(255 255 255 / 12%);
-  --menu-bg: #1e293b;
-  --menu-border: #334155;
-  --menu-active-bg: #334155;
   color: var(--bar-fg);
   background: var(--bar-bg);
   font-family:
@@ -33,9 +30,6 @@ html[data-theme='dark'] {
     --tab-active-fg: #0f172a;
     --muted: #64748b;
     --hover-bg: rgb(15 23 42 / 8%);
-    --menu-bg: #ffffff;
-    --menu-border: #cfd7e6;
-    --menu-active-bg: #e8eef6;
   }
 }
 
@@ -48,9 +42,6 @@ html[data-theme='light'] {
   --tab-active-fg: #0f172a;
   --muted: #64748b;
   --hover-bg: rgb(15 23 42 / 8%);
-  --menu-bg: #ffffff;
-  --menu-border: #cfd7e6;
-  --menu-active-bg: #e8eef6;
 }
 
 * {
@@ -150,8 +141,11 @@ html.bar-collapsed .bar {
 .tab__close:hover,
 .add:hover,
 .collapse:hover,
-.expand-only:hover,
-.switcher__toggle:hover {
+.expand-only:hover {
+  background: var(--hover-bg);
+}
+
+.collapsed-tab:not([aria-selected='true']):hover {
   background: var(--hover-bg);
 }
 
@@ -192,78 +186,49 @@ html.bar-collapsed .bar {
   letter-spacing: 0.04em;
 }
 
-.switcher {
-  position: relative;
+/* 收起条只有 24px，页内下拉会被 WebContentsView 裁掉，所以环境直接横排，放不下就横向滚动。 */
+.collapsed-tabs {
+  display: flex;
   flex: 1;
-  min-width: 0;
-}
-
-.switcher__toggle {
-  display: inline-flex;
   align-items: center;
-  width: 100%;
   min-width: 0;
   height: 20px;
-  padding: 0 6px 0 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  gap: 4px;
+  /* 细条高度不够再放一条滚动条，滚轮仍可横向翻页。 */
+  scrollbar-width: none;
+}
+
+.collapsed-tabs::-webkit-scrollbar {
+  height: 0;
+}
+
+.collapsed-tab {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  max-width: 180px;
+  height: 18px;
+  padding: 0 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   background: var(--tab-bg);
   color: var(--tab-fg);
   cursor: pointer;
-  gap: 6px;
-  text-align: left;
-}
-
-.expand__name {
-  overflow: hidden;
-  flex: 1;
   font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--bar-fg);
 }
 
-.switcher__caret {
-  flex: none;
-  font-size: 10px;
-  color: var(--muted);
+.collapsed-tab[aria-selected='true'] {
+  background: var(--tab-active-bg);
+  color: var(--tab-active-fg);
+  font-weight: 650;
 }
 
-.switcher__menu {
-  position: absolute;
-  top: 22px;
-  left: 0;
-  z-index: 20;
-  min-width: 180px;
-  max-width: min(360px, 70vw);
-  max-height: 220px;
-  overflow: auto;
-  padding: 4px;
-  border: 1px solid var(--menu-border);
-  border-radius: 8px;
-  background: var(--menu-bg);
-  box-shadow: 0 10px 28px rgb(15 23 42 / 28%);
-}
-
-.switcher__option {
-  display: block;
-  width: 100%;
-  padding: 6px 10px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--bar-fg);
-  cursor: pointer;
-  font-size: 12px;
-  text-align: left;
+.collapsed-tab__name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.switcher__option:hover,
-.switcher__option[aria-selected='true'] {
-  background: var(--menu-active-bg);
 }
 
 .expand-only {
