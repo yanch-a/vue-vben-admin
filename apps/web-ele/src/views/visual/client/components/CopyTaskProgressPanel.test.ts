@@ -25,6 +25,50 @@ describe('跨主机复制进度', () => {
     expect(document.body.textContent).toContain('正在补建外键约束');
   });
 
+  it('单表复制按已统计行数显示进度', async () => {
+    mount({
+      totalObjects: 1,
+      processedObjects: 0,
+      progressPercent: 40,
+      currentTableInFlight: true,
+      currentTableTotal: 1000,
+      currentTableRows: 400,
+      currentObject: 't',
+    });
+    await nextTick(); await nextTick();
+    expect(document.body.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('40');
+    expect(document.body.textContent).toContain('表进度：');
+    expect(document.body.textContent).toContain('1 / 1');
+    expect(document.body.textContent).toContain('本表行进度：');
+    expect(document.body.textContent).toContain('400 / 1000');
+  });
+
+  it('统计失败时仍显示本表已处理行数，不伪造总数', async () => {
+    mount({
+      totalObjects: 2,
+      processedObjects: 1,
+      progressPercent: 50,
+      currentTableInFlight: true,
+      currentTableTotal: -1,
+      currentTableRows: 18,
+      currentObject: 'orders',
+    });
+    await nextTick(); await nextTick();
+    expect(document.body.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('50');
+    expect(document.body.textContent).toContain('本表已处理');
+    expect(document.body.textContent).toContain('18');
+    expect(document.body.textContent).not.toContain('18 / -1');
+  });
+
+  it('部分成功是终态，进度可以到 100%；失败和取消仍不超过 99%', async () => {
+    mount({ status: 'PARTIAL', progressPercent: 99 }); await nextTick(); await nextTick();
+    expect(document.body.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('100');
+    expect(document.body.textContent).toContain('部分成功');
+    document.body.innerHTML = '';
+    mount({ status: 'FAILED', progressPercent: 100 }); await nextTick(); await nextTick();
+    expect(document.body.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('99');
+  });
+
   it('取消请求等待回滚期间保持运行状态并禁用重复取消', async () => {
     const task = mount({ cancelRequested: true }); await nextTick(); await nextTick();
     expect(document.body.textContent).toContain('正在取消'); expect(document.body.textContent).not.toContain('已取消');

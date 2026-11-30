@@ -6,6 +6,7 @@
 import { computed } from 'vue';
 
 import type { DbCopyTaskVO } from '#/api/visual/dbCopy';
+import { tablePosition, tableRowProgress } from '../composables/clientTaskDisplay';
 
 defineOptions({ name: 'CopyTaskProgressPanel' });
 
@@ -31,7 +32,8 @@ const visible = computed({
 const percent = computed(() => {
   const t = props.task;
   if (!t) return 0;
-  const ceiling = ['PENDING', 'RUNNING'].includes(t.status) ? 99 : 100;
+  if (t.status === 'SUCCESS' || t.status === 'PARTIAL') return 100;
+  const ceiling = 99;
   if (typeof t.progressPercent === 'number') return Math.min(ceiling, t.progressPercent);
   if (!t.totalObjects) return 0;
   return Math.min(
@@ -52,6 +54,33 @@ const statusText = computed(() => {
     CANCELLED: '已取消',
   };
   return map[s || ''] || s || '-';
+});
+
+const position = computed(() => {
+  const t = props.task;
+  if (!t) return { index: 0, total: 0 };
+  return tablePosition({
+    status: t.status,
+    total: t.totalObjects || 0,
+    done: t.processedObjects || 0,
+    current: t.currentObject,
+    currentTableInFlight: t.currentTableInFlight,
+  });
+});
+
+const rowProgress = computed(() => {
+  const t = props.task;
+  if (!t) return null;
+  return tableRowProgress({
+    status: t.status,
+    total: t.totalObjects || 0,
+    done: t.processedObjects || 0,
+    currentRows: t.currentTableRows,
+    currentTableTotal: t.currentTableTotal,
+    currentTableInFlight: t.currentTableInFlight,
+    plannedRows: t.plannedRows,
+    progressRows: t.progressRows,
+  });
 });
 
 const canCancel = computed(() => {
@@ -110,10 +139,15 @@ const errors = computed(() => props.task?.errors || []);
       />
 
       <div class="detail">
-        <div>{{ $tr('表进度：') }}{{ task.processedObjects }} / {{ task.totalObjects }}</div>
+        <div v-if="position.total">{{ $tr('表进度：') }}{{ position.index }} / {{ position.total }}</div>
+        <div v-if="rowProgress && rowProgress.known">
+          {{ $tr('本表行进度：') }}{{ rowProgress.done }} / {{ rowProgress.total }}
+        </div>
+        <div v-else-if="rowProgress">
+          {{ $tr('本表已处理') }} {{ rowProgress.done }} {{ $tr('行') }}
+        </div>
         <div v-if="task.currentObject">
           {{ $tr('当前：') }}{{ task.currentObject }}
-          <span v-if="task.currentTableRows">{{ $tr('（本表') }} {{ task.currentTableRows }} {{ $tr('行）') }}</span>
         </div>
         <div>
           {{ $tr('成功') }} {{ task.successCount || 0 }}{{ $tr('，失败') }} {{ task.failedCount || 0 }}{{ $tr('，跳过') }} {{ task.skippedCount || 0 }}{{ $tr('，已提交') }}

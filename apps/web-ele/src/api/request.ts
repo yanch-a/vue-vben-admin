@@ -20,7 +20,11 @@ import { ElMessage } from 'element-plus';
 import { useAuthStore } from '#/store';
 
 import { refreshTokenApi } from './core';
-import { installTransportEncryption, invalidateTransportEncryptionCache } from './transportEncryption';
+import {
+  installTransportEncryption,
+  invalidateTransportEncryptionCache,
+  refreshTransportEncryption,
+} from './transportEncryption';
 
 const { apiURL } = useAppConfig(import.meta.env, import.meta.env.PROD);
 
@@ -217,6 +221,11 @@ const transportKeyClient = new RequestClient({ baseURL: apiURL });
 /** 管理员保存配置后，使当前页面的公钥和开关缓存立即失效。 @author yanch */
 export function clearTransportEncryptionCache(): void {
   invalidateTransportEncryptionCache(transportKeyClient);
+}
+
+/** 页面刷新时重新拉取加密开关和公钥，并写入当天缓存。 */
+export function refreshTransportEncryptionSettings(): Promise<void> {
+  return refreshTransportEncryption(transportKeyClient);
 }
 
 export const requestClient = createRequestClient(apiURL, {

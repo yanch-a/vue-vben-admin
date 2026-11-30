@@ -59,6 +59,12 @@ export interface DbCopyTaskVO {
   message?: string;
   copiedRows?: number;
   currentTableRows?: number;
+  currentTableTotal?: number;
+  currentTableInFlight?: boolean;
+  /** 少于 10 张表时的计划行数 */
+  plannedRows?: number;
+  /** 已复制行数，含当前表尚未提交的部分 */
+  progressRows?: number;
   truncated?: boolean;
   cancelRequested?: boolean;
   errors?: DbCopyErrorVO[];

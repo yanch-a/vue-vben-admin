@@ -16,7 +16,7 @@ export interface DbBackupTaskVO {
   dbName?: string;
   instanceName?: string;
   engine?: 'JDBC' | 'NATIVE';
-  phase?: 'PREPARING' | 'EXPORTING' | 'PACKING' | 'FINISHED';
+  phase?: 'PREPARING' | 'STRUCTURE' | 'EXPORTING' | 'PACKING' | 'FINISHED';
   cancelRequested?: boolean;
   fileName?: string;
   fileSize?: number;
@@ -24,7 +24,16 @@ export interface DbBackupTaskVO {
   downloadReady?: boolean;
   total?: number;
   done?: number;
+  /** 少于 10 张表时的计划行数 */
+  plannedRows?: number;
+  /** 已导出行数，含当前表尚未写完的部分 */
+  progressRows?: number;
   currentTable?: string;
+  currentTableRows?: number;
+  currentTableTotal?: number;
+  currentTableInFlight?: boolean;
+  /** 官方客户端最近的详细日志，没有表进度时用于展示阶段。 */
+  logTail?: string;
   message?: string;
   startedAt?: number;
   elapsedMs?: number;
@@ -82,3 +91,4 @@ export function downloadDbBackupFile(taskId: string) {
     timeout: 0,
   });
 }
+

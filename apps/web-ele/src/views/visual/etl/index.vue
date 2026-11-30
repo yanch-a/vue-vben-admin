@@ -1015,6 +1015,12 @@ function loadTaskFloat(): TaskFloatState {
   return { docked: true, x: 0, y: 0 };
 }
 const taskFloat = ref<TaskFloatState>(loadTaskFloat());
+/**
+ * 标签栏会缓存页面，切走后组件不卸载。
+ * 悬浮盘 Teleport 到 document.body，缓存只移走页面本体，按钮会留在别的页面上。
+ * 离开本页时收起，回来后仍按上次的悬浮或名称行状态显示。
+ */
+const etlPageActive = ref(true);
 const taskRowMenuOpen = ref(false);
 /** 悬浮盘右键菜单。还原显示位置会回到名称行。 */
 const taskFloatContext = ref<{ x: number; y: number }>();
@@ -4654,12 +4660,25 @@ function unbindSaveShortcut() {
   saveShortcutBound = false;
   window.removeEventListener('keydown', onSaveShortcut);
 }
+/** 切走页面时收起悬浮盘和它的右键菜单，避免按钮留在 body 上。 */
+function hideTaskFloatForInactivePage() {
+  etlPageActive.value = false;
+  taskFloatContext.value = undefined;
+  if (closeTaskFloatContext) {
+    window.removeEventListener('pointerdown', closeTaskFloatContext, true);
+    closeTaskFloatContext = undefined;
+  }
+}
 onActivated(() => {
+  etlPageActive.value = true;
   bindSaveShortcut();
   // keep-alive 回到本页时挂接本区进行中的运行（含定时）
   if (activeWorkspace.value) void refreshRuns();
 });
-onDeactivated(unbindSaveShortcut);
+onDeactivated(() => {
+  hideTaskFloatForInactivePage();
+  unbindSaveShortcut();
+});
 onMounted(async () => {
   bindSaveShortcut();
   bindTaskFloatObserver();
@@ -5164,7 +5183,7 @@ onBeforeUnmount(() => {
               </div>
               <Teleport to="body">
                 <div
-                  v-if="stepsView !== 'canvas' && editorMode !== 'json' && !taskFloat.docked"
+                  v-if="etlPageActive && stepsView !== 'canvas' && editorMode !== 'json' && !taskFloat.docked"
                   class="task-float"
                   role="toolbar"
                   :aria-label="$tr('任务操作')"
@@ -5220,7 +5239,7 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
                 <div
-                  v-if="taskFloatContext"
+                  v-if="etlPageActive && taskFloatContext"
                   class="task-float-menu"
                   role="menu"
                   :style="{ left: `${taskFloatContext.x}px`, top: `${taskFloatContext.y}px` }"

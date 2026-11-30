@@ -2,6 +2,7 @@ import { createApp, watch, watchEffect } from 'vue';
 
 import { registerAccessDirective } from '@vben/access';
 import { registerLoadingDirective } from '@vben/common-ui';
+import { onPageRefresh } from '@vben/hooks';
 import { flushPreferences, preferences } from '@vben/preferences';
 import { initStores, useAccessStore } from '@vben/stores';
 import '@vben/styles';
@@ -31,6 +32,12 @@ import { branding } from './store/branding';
 // 全局注册 Element Plus 时，unplugin-element-plus 不会按需注入组件样式，需全量引入
 import 'element-plus/dist/index.css';
 import './compat/admin-plus-page.css';
+
+// 顶栏和标签栏的刷新都先重新协商传输加密，再重挂载当前页。
+onPageRefresh(async () => {
+  const { refreshTransportEncryptionSettings } = await import('#/api/request');
+  await refreshTransportEncryptionSettings();
+});
 
 async function bootstrap(namespace: string) {
   // 初始化组件适配器

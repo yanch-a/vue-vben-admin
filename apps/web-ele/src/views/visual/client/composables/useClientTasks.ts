@@ -49,6 +49,14 @@ export interface ClientTask {
   phase?: string;
   cancelRequested?: boolean;
   copiedRows?: number;
+  /** 旧任务可能仍带有全部表的计划行数 */
+  plannedRows?: number;
+  /** 已复制或已导出的行数，含当前表尚未结束的部分 */
+  progressRows?: number;
+  /** 服务端按表等分算出的进度 */
+  progressPercent?: number;
+  currentTableTotal?: number;
+  currentTableInFlight?: boolean;
   id: string;
   source: ClientTaskSource;
   kind: ClientTaskKind;
@@ -60,6 +68,8 @@ export interface ClientTask {
   current?: string;
   currentRows?: number;
   message?: string;
+  /** 官方客户端最近日志 */
+  logTail?: string;
   createTime: number;
   updateTime?: number;
   elapsedMs?: number;
@@ -142,6 +152,9 @@ function fromCopy(raw: DbCopyTaskVO): ClientTask {
   return {
     cancelRequested: raw.cancelRequested,
     copiedRows: raw.copiedRows,
+    plannedRows: raw.plannedRows,
+    progressRows: raw.progressRows,
+    progressPercent: raw.progressPercent,
     id: raw.taskId,
     source: 'copy',
     kind: 'COPY',
@@ -152,6 +165,8 @@ function fromCopy(raw: DbCopyTaskVO): ClientTask {
     done: raw.processedObjects || 0,
     current: raw.currentObject,
     currentRows: raw.currentTableRows,
+    currentTableTotal: raw.currentTableTotal,
+    currentTableInFlight: raw.currentTableInFlight,
     message: raw.message,
     createTime: raw.createTime || 0,
     updateTime: raw.updateTime,
@@ -203,8 +218,15 @@ function fromDbBackup(raw: DbBackupTaskVO): ClientTask {
     status: normalizeStatus(raw.status),
     total: raw.total || 0,
     done: raw.done || 0,
+    plannedRows: raw.plannedRows,
+    progressRows: raw.progressRows,
+    progressPercent: raw.progressPercent,
     current: raw.currentTable,
+    currentRows: raw.currentTableRows,
+    currentTableTotal: raw.currentTableTotal,
+    currentTableInFlight: raw.currentTableInFlight,
     message: raw.message,
+    logTail: raw.logTail,
     createTime: raw.createTime || 0,
     updateTime: raw.updateTime,
     elapsedMs: raw.elapsedMs,

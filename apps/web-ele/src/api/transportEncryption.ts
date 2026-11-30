@@ -43,6 +43,12 @@ interface TransportCacheState {
 
 const settingsCaches = new WeakMap<RequestClient, TransportCacheState>();
 
+/** 安装加密拦截器时登记协商函数，供页面刷新主动重拉开关和公钥。 */
+const settingsLoaders = new WeakMap<
+  RequestClient,
+  () => Promise<PreparedTransportSettings>
+>();
+
 /** 使用客户端本地日历日判断零点，避免 UTC 日期和固定 24 小时造成偏差。 */
 function localDate(): string {
   const now = new Date();
@@ -98,6 +104,19 @@ export function invalidateTransportEncryptionCache(
   } catch {
     // 存储不可用时，内存缓存已失效。
   }
+}
+
+/**
+ * 丢掉当天缓存，并立刻重新请求开关和公钥。
+ * 页面刷新按钮用它拿到后台刚改过的加密状态，而不是继续用今天第一次协商的结果。
+ */
+export function refreshTransportEncryption(
+  keyClient: RequestClient,
+): Promise<void> {
+  invalidateTransportEncryptionCache(keyClient);
+  const load = settingsLoaders.get(keyClient);
+  if (!load) return Promise.resolve();
+  return load().then(() => undefined);
 }
 
 /** 每次请求携带独立解密上下文，以支持并发和 Axios 重试。 */
@@ -311,6 +330,8 @@ export function installTransportEncryption(
     state.pending = { date: today, promise: pending };
     return pending;
   }
+
+  settingsLoaders.set(keyClient, getSettings);
 
   client.addRequestInterceptor({
     fulfilled: async (config) => {

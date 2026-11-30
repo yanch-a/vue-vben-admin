@@ -6,7 +6,7 @@
 import { computed } from 'vue';
 
 import type { ClientTask } from '../composables/useClientTasks';
-import { taskIndeterminate, taskPercent, transferSize } from '../composables/clientTaskDisplay';
+import { tablePosition, tableRowProgress, taskIndeterminate, taskPercent, transferSize } from '../composables/clientTaskDisplay';
 
 defineOptions({ name: 'DbBackupProgressPanel' });
 
@@ -50,6 +50,9 @@ const percent = computed(() => {
   if (!task) return 0;
   return taskPercent(task);
 });
+
+const position = computed(() => (props.task ? tablePosition(props.task) : { index: 0, total: 0 }));
+const rowProgress = computed(() => (props.task ? tableRowProgress(props.task) : null));
 
 const canCancel = computed(() => {
   const status = props.task?.status;
@@ -105,8 +108,14 @@ function durationText(ms?: number) {
         :aria-label="$tr('备份进度')"
       />
       <div class="detail">
-        <div v-if="task.total">
-          {{ $tr('表进度：') }}{{ task.done }} / {{ task.total }}
+        <div v-if="position.total">
+          {{ $tr('表进度：') }}{{ position.index }} / {{ position.total }}
+        </div>
+        <div v-if="rowProgress && rowProgress.known">
+          {{ $tr('本表行进度：') }}{{ rowProgress.done }} / {{ rowProgress.total }}
+        </div>
+        <div v-else-if="rowProgress">
+          {{ $tr('本表已处理') }} {{ rowProgress.done }} {{ $tr('行') }}
         </div>
         <div v-if="task.current">{{ $tr('当前：') }}{{ task.current }}</div>
         <div v-if="formatSize(task.fileSize)">

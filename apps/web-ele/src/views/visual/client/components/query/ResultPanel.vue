@@ -5,6 +5,7 @@
  * - 选中行/单元格右键：修改 / 复制单元格 / 格式化显示 / 拷贝 INSERT·UPDATE / 复制行 / 删除
  * - 格式化抽屉可把当前单元格压成一行后写回；定位规则与右键修改相同
  * - 添加行：进入编辑，在最底部追加空行；填过的字段保存时 INSERT，留空字段不写入
+ * - 添加行后，光标不在输入框时按 Ctrl+V：把 Excel 复制的多行多列按字段顺序填入新增行，不覆盖已有数据行；点保存后走 INSERT
  * - 复制行：把当前行字段复制成底部新行，改完后同样按 INSERT 保存
  * - 单击单元格：选中行 + 单元格边框高亮；Ctrl+C 复制当前单元格
  * - 表格编辑：同一张结果表点单元格改，脏行底色，保存时按原值 WHERE 逐行 UPDATE（主键可改）
@@ -38,7 +39,12 @@ import {
 
 import { ElMessage, ElMessageBox } from 'element-plus';
 
-import { buildResultTsv } from '../../utils/resultClipboard';
+import {
+  buildResultTsv,
+  mapGridToColumnRecords,
+  parseExcelClipboard,
+  shouldInterceptNewRowPaste,
+} from '../../utils/resultClipboard';
 import {
   planDeleteTargets,
   sameDeletePlan,
@@ -335,7 +341,7 @@ const addRowTitle = computed(() => {
   if (isJoinQuery.value) return '联表结果不能新增行，请对单表查询';
   if (!props.tableRef?.table) return '无法识别结果对应的表，不能新增行';
   if (!columns.value.length) return '当前没有结果列，不能新增行';
-  return '在表格底部添加一行，填写后保存';
+  return '在表格底部添加一行，填写或按 Ctrl+V 粘贴 Excel 数据后保存';
 });
 /**
  * 保存按钮要在失焦前提前可点。
@@ -1369,6 +1375,115 @@ function appendEditableRow(source?: Record<string, any> | null): number {
   return index;
 }
 
+/**
+ * 一次追加多行空记录，避免逐行拷贝编辑副本。
+ * 粘贴几百行 Excel 数据时走这条路径。
+ */
+function appendEditableRows(count: number): number[] {
+  if (count <= 0) return [];
+  const nextRows = editRows.value.slice();
+  const snapshots: Record<string, any>[] = [];
+  const indexes: number[] = [];
+  for (let i = 0; i < count; i++) {
+    nextRows.push(blankRow());
+    snapshots.push(blankRow());
+    indexes.push(nextRows.length - 1);
+  }
+  editRows.value = markRaw(nextRows);
+  originalRows = originalRows.concat(snapshots);
+  const set = new Set(newRowIndexes.value);
+  indexes.forEach((index) => set.add(index));
+  newRowIndexes.value = set;
+  return indexes;
+}
+
+function nonWritableColumns(): Set<string> {
+  const skip = new Set<string>();
+  for (const name of columns.value) {
+    if (columnBindings.value.get(name)?.writable === false) skip.add(name);
+  }
+  return skip;
+}
+
+/**
+ * 把已解析的剪贴板行写入新增行区域：先填已添加的新行（按行号从小到大），不够再补行。
+ * 不会改已有的数据库行。空单元格保持 NULL，保存时不写入，交给默认值或自增。
+ */
+function applyClipboardRecordsToNewRows(
+  records: Record<string, string | null>[],
+): number {
+  if (!records.length) return 0;
+  const existing = [...newRowIndexes.value].sort((a, b) => a - b);
+  const created = appendEditableRows(Math.max(0, records.length - existing.length));
+  const targets = existing.concat(created);
+  const rows = editRows.value;
+  for (let i = 0; i < records.length; i++) {
+    const index = targets[i]!;
+    const row = rows[index];
+    const record = records[i]!;
+    if (!row) continue;
+    const original = originalRows[index] || {};
+    for (const col of columns.value) {
+      if (!Object.prototype.hasOwnProperty.call(record, col)) continue;
+      const raw = record[col];
+      try {
+        row[col] = coerceSheetValue(original[col], raw);
+      } catch {
+        row[col] = raw;
+      }
+    }
+  }
+  editRows.value = markRaw(rows.slice());
+  refreshDirtySet();
+  return records.length;
+}
+
+async function onDocumentPaste(event: ClipboardEvent) {
+  if (
+    !shouldInterceptNewRowPaste({
+      visible: props.visible,
+      editMode: editMode.value,
+      hasNewRows: newRowIndexes.value.size > 0,
+      resultFocused: resultFocused.value,
+      activeTab: props.activeTab,
+      saving: sheetSaving.value,
+      target: event.target,
+      activeElement: document.activeElement,
+    })
+  ) {
+    return;
+  }
+  const plain = event.clipboardData?.getData('text/plain') ?? '';
+  const html = event.clipboardData?.getData('text/html') ?? '';
+  const grid = parseExcelClipboard(plain, html);
+  event.preventDefault();
+  event.stopPropagation();
+  if (!grid.length) {
+    ElMessage.warning('剪贴板没有可粘贴的表格数据');
+    return;
+  }
+  if (!(await commitEditingCell())) return;
+  const records = mapGridToColumnRecords(
+    grid,
+    columns.value,
+    nonWritableColumns(),
+  );
+  if (!records.length) {
+    ElMessage.warning('剪贴板没有可粘贴的表格数据');
+    return;
+  }
+  const count = applyClipboardRecordsToNewRows(records);
+  const firstIndex = [...newRowIndexes.value].sort((a, b) => a - b)[0];
+  if (firstIndex != null) {
+    selectedIndex.value = firstIndex;
+    selectedRow.value = editRows.value[firstIndex] || null;
+    selectedCol.value = columns.value[0] ?? null;
+    await nextTick();
+    tableElRef.value?.scrollToRow?.(firstIndex);
+  }
+  ElMessage.success(`已粘贴 ${count} 行到新增区域，请检查后点保存`);
+}
+
 function refreshDirtySet() {
   const edits = collectEdits();
   dirtyIndexSet.value = new Set(edits.map((e) => e.rowIndex));
@@ -1608,7 +1723,8 @@ async function enterEditForInsert(): Promise<boolean> {
 }
 
 /**
- * 滚到新行。startEdit 为 true 时直接打开第一列，方便空行马上填。
+ * 滚到新行。startEdit 为 true 时直接打开第一列。
+ * 添加行默认不打开输入框，方便马上 Ctrl+V 粘贴 Excel；单击单元格仍可直接填写。
  * 连等两次 nextTick，是为了赶在虚拟表「换结果回顶」之后再定位。
  */
 async function focusAppendedRow(index: number, startEdit: boolean) {
@@ -1624,15 +1740,16 @@ async function focusAppendedRow(index: number, startEdit: boolean) {
   if (startEdit && firstCol) await startEditCell(index, firstCol);
 }
 
-/** 进入编辑，并在最底部加一条可填写的空行 */
+/** 进入编辑，并在最底部加一条可填写的空行（不自动打开输入框，便于 Ctrl+V） */
 async function onAddRow() {
   if (props.activeTab !== 'result') {
     emit('update:activeTab', 'result');
     await nextTick();
   }
   if (!(await enterEditForInsert())) return;
+  resultFocused.value = true;
   const index = appendEditableRow(null);
-  await focusAppendedRow(index, true);
+  await focusAppendedRow(index, false);
 }
 
 /**
@@ -1995,6 +2112,7 @@ function bindResultDocListeners() {
   document.addEventListener('scroll', onGlobalClick, true);
   document.addEventListener('mousedown', onDocumentMouseDown, true);
   document.addEventListener('keydown', onDocumentKeydown, true);
+  document.addEventListener('paste', onDocumentPaste, true);
 }
 function unbindResultDocListeners() {
   if (!resultDocListenersBound) return;
@@ -2003,6 +2121,7 @@ function unbindResultDocListeners() {
   document.removeEventListener('scroll', onGlobalClick, true);
   document.removeEventListener('mousedown', onDocumentMouseDown, true);
   document.removeEventListener('keydown', onDocumentKeydown, true);
+  document.removeEventListener('paste', onDocumentPaste, true);
 }
 onMounted(bindResultDocListeners);
 onActivated(bindResultDocListeners);
@@ -2186,7 +2305,7 @@ defineExpose({ confirmLeaveSheet, isSaving: () => sheetSaving.value, hasPendingE
           {{ $tr('联表只能按各表主键 UPDATE。改某表字段时，SELECT 必须带上该表主键；两表都有 id 时请写成 别名.id 或 id AS user_id。') }}
         </template>
         <template v-else>
-          {{ $tr('单击单元格编辑，改过的行会整行标黄。主键也可以改，保存时按修改前的原值定位。NULL 显示为 NULL，空着保存仍是 NULL。底部新增行左侧有绿线，只保存填写过的字段。右键可删除：未保存的新行只从表格去掉，已有行立即删除，其它未保存修改会保留。') }}
+          {{ $tr('单击单元格编辑，改过的行会整行标黄。主键也可以改，保存时按修改前的原值定位。NULL 显示为 NULL，空着保存仍是 NULL。底部新增行左侧有绿线，只保存填写过的字段。添加行后，光标不在输入框时按 Ctrl+V，可将 Excel 复制的多行数据按列顺序填入新增行，不会覆盖已有数据行；检查后点保存才会写入数据库。右键可删除：未保存的新行只从表格去掉，已有行立即删除，其它未保存修改会保留。') }}
         </template>
       </p>
       <!-- Ctrl+F 查找条（结果区聚焦时可用） -->

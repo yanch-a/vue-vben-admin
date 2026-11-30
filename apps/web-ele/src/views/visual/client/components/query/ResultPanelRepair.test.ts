@@ -299,4 +299,92 @@ describe('结果编辑交互修复',()=>{
     await click('保存修改');for(let i=0;i<8;i++)await Promise.resolve();expect(batch).not.toHaveBeenCalled();
     expect(document.querySelector<HTMLInputElement>('.vrt-editor')?.value).toBe('[broken');
   });
+
+  function dispatchPaste(plain: string, target: EventTarget = document) {
+    const event = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(event, 'clipboardData', {
+      value: {
+        getData: (type: string) => (type === 'text/plain' ? plain : ''),
+      },
+    });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  it('添加行后在非输入框内粘贴 Excel 多行，按列填入新增区，保存走 INSERT 且不覆盖已有行', async () => {
+    const { batch } = await mount({
+      primaryKeys: ['id'],
+      tableMetas: [{ ref: { table: 't' }, columns: ['id', 'v', 'name'], primaryKeys: ['id'] }],
+      result: {
+        columns: ['id', 'v', 'name'],
+        rows: [{ id: 1, v: 'old', name: 'n' }],
+        rowCount: 1,
+        sourceSql: 'SELECT id,v,name FROM t',
+      },
+    });
+    await click('表格编辑');
+    await click('添加行');
+    document.querySelector('.result-panel')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    expect(document.querySelector('.vrt-editor')).toBeNull();
+    expect(document.querySelector('.vrt-td[title="old"]')).not.toBeNull();
+    expect(document.querySelector('.vrt-td[title="NULL"]')).not.toBeNull();
+
+    dispatchPaste('\tfoo\talice\r\n\tbar\tbob\r\n');
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    await nextTick();
+    await nextTick();
+
+    expect(document.querySelector('.vrt-td[title="old"]')).not.toBeNull();
+    expect(document.querySelector('.vrt-td[title="foo"]')).not.toBeNull();
+    expect(document.querySelector('.vrt-td[title="bar"]')).not.toBeNull();
+    expect(document.querySelector('.vrt-td[title="alice"]')).not.toBeNull();
+    expect(document.querySelector('.vrt-td[title="bob"]')).not.toBeNull();
+    // 自增 id 列对应 Excel 第一列空值，应保持 NULL，不能把第二列值写进 id
+    const titles = [...document.querySelectorAll<HTMLElement>('.vrt-td')].map((el) => el.title);
+    expect(titles.filter((title) => title === 'NULL').length).toBeGreaterThanOrEqual(2);
+
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never);
+    await click('保存修改');
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+    await nextTick();
+    expect(batch).toHaveBeenCalled();
+    const sqls = batch.mock.calls[0]![0] as string[];
+    const params = batch.mock.calls[0]![1] as { value: unknown }[][];
+    expect(sqls).toEqual([
+      'INSERT INTO `t` (`v`, `name`) VALUES (?, ?);',
+      'INSERT INTO `t` (`v`, `name`) VALUES (?, ?);',
+    ]);
+    expect(params[0]!.map((parameter) => parameter.value)).toEqual(['foo', 'alice']);
+    expect(params[1]!.map((parameter) => parameter.value)).toEqual(['bar', 'bob']);
+  });
+
+  it('单元格输入框内的粘贴不拦截，不会把 Excel 多行拆进表格', async () => {
+    await mount({
+      primaryKeys: ['id'],
+      tableMetas: [{ ref: { table: 't' }, columns: ['id', 'v'], primaryKeys: ['id'] }],
+      result: {
+        columns: ['id', 'v'],
+        rows: [{ id: 1, v: 'old' }],
+        rowCount: 1,
+        sourceSql: 'SELECT id,v FROM t',
+      },
+    });
+    await click('表格编辑');
+    await click('添加行');
+    const empty = [...document.querySelectorAll<HTMLElement>('.vrt-td')].find((el) => el.title === 'NULL');
+    expect(empty).toBeDefined();
+    empty!.click();
+    await Promise.resolve();
+    await nextTick();
+    await nextTick();
+    const input = document.querySelector<HTMLInputElement>('.vrt-editor');
+    expect(input).not.toBeNull();
+    input!.focus();
+    dispatchPaste('x\ty\r\nz\tw', input!);
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    await nextTick();
+    expect(document.querySelector('.vrt-td[title="x"]')).toBeNull();
+    expect(document.querySelector('.vrt-td[title="z"]')).toBeNull();
+    expect(document.querySelector('.vrt-td[title="old"]')).not.toBeNull();
+  });
 });

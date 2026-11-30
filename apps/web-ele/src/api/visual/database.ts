@@ -383,6 +383,11 @@ export function exportSqlDump(data: {
   dbConfigId: number | string
   instanceName: string
   tableNames: string[]
+  viewNames?: string[]
+  procedureNames?: string[]
+  functionNames?: string[]
+  eventNames?: string[]
+  triggerNames?: string[] | null
   mode?: 'structure' | 'data' | 'both'
   includeUseDatabase?: boolean
   includeCreateDatabase?: boolean

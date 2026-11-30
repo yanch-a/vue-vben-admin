@@ -5,6 +5,8 @@ import { useRoute, useRouter } from 'vue-router';
 
 import { getTabKey, useTabbarStore } from '@vben/stores';
 
+import { runPageRefreshListeners } from './use-refresh';
+
 type TabIdentity = RouteLocationNormalized & { key?: string };
 
 /**
@@ -52,6 +54,7 @@ export function useTabs() {
   }
 
   async function refreshTab(name?: string) {
+    await runPageRefreshListeners();
     await tabbarStore.refresh(name || router);
   }
 

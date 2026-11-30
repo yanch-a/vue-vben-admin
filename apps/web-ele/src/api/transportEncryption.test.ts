@@ -17,6 +17,7 @@ import {
 import {
   installTransportEncryption,
   invalidateTransportEncryptionCache,
+  refreshTransportEncryption,
 } from './transportEncryption';
 
 const cryptoApi = webcrypto as unknown as Crypto;
@@ -219,6 +220,93 @@ describe('transport encryption', () => {
     rotated = true;
     invalidateTransportEncryptionCache(keyClient);
     await client.get('/after');
+  });
+
+  it('refetches the switch and public key when the page refresh asks again', async () => {
+    const values = mockStorage();
+    const { client, keyClient } = setup(false);
+    const nextRsa = await cryptoApi.subtle.generateKey(
+      {
+        name: 'RSA-OAEP',
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: 'SHA-256',
+      },
+      true,
+      ['encrypt', 'decrypt'],
+    );
+    const nextPublicKey = Buffer.from(
+      await cryptoApi.subtle.exportKey('spki', nextRsa.publicKey),
+    ).toString('base64');
+    let rotated = false;
+    let negotiateCalls = 0;
+    keyClient.instance.defaults.adapter = async (config) => {
+      negotiateCalls++;
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: {
+          code: 200,
+          data: {
+            enabled: rotated,
+            publicKey: rotated ? nextPublicKey : null,
+            version: '2',
+            keyId: rotated ? 'new-key' : 'old-key',
+          },
+        },
+      };
+    };
+    client.instance.defaults.adapter = async (config) => {
+      const encrypted = config.headers['X-Lemon-Key'] !== undefined;
+      if (!encrypted) {
+        return {
+          config,
+          status: 204,
+          statusText: 'No Content',
+          headers: {},
+          data: '',
+        };
+      }
+      expect(config.headers['X-Lemon-Key-Id']).toBe('new-key');
+      const raw = await cryptoApi.subtle.decrypt(
+        'RSA-OAEP',
+        nextRsa.privateKey,
+        Buffer.from(String(config.headers['X-Lemon-Key']), 'base64'),
+      );
+      const key = await cryptoApi.subtle.importKey(
+        'raw',
+        raw,
+        'AES-GCM',
+        false,
+        ['encrypt'],
+      );
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: { 'x-lemon-encryption': '2' },
+        data: JSON.stringify(await writeCipher({ code: 200 }, key)),
+      };
+    };
+
+    await client.get('/cached');
+    rotated = true;
+    await client.get('/same-day-still-cached');
+    expect(negotiateCalls).toBe(1);
+
+    await refreshTransportEncryption(keyClient);
+    expect(negotiateCalls).toBe(2);
+    const stored = JSON.parse([...values.values()][0]!) as {
+      settings: { enabled: boolean; keyId: string; publicKey: string };
+    };
+    expect(stored.settings.enabled).toBe(true);
+    expect(stored.settings.keyId).toBe('new-key');
+    expect(stored.settings.publicKey).toBe(nextPublicKey);
+
+    await client.get('/after-refresh');
+    expect(negotiateCalls).toBe(2);
   });
 
   it('negotiates only once for sequential disabled requests on the same day', async () => {

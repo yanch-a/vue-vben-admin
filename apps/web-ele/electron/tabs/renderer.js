@@ -108,7 +108,9 @@ function renderCollapsedTabs(payload, text) {
 
 /** 同步折叠态到 DOM；真正高度由主进程调整 WebContentsView。 */
 function applyCollapsed(nextCollapsed) {
-  document.documentElement.classList.toggle('bar-collapsed', nextCollapsed === true);
+  // 必须用本次入参。引用不存在的外层变量会让整次重绘抛错，标签画不出来，按钮也会被禁用。
+  const collapsed = nextCollapsed === true;
+  document.documentElement.classList.toggle('bar-collapsed', collapsed);
   collapseButton.setAttribute('aria-expanded', String(!collapsed));
   collapsedStrip.hidden = !collapsed;
 }
@@ -188,16 +190,26 @@ collapsedTabs.addEventListener(
   { passive: false },
 );
 
+/** 重绘失败只记日志，不能把加号和折叠按钮禁用掉。 */
+function renderTabsSafely(payload) {
+  try {
+    renderTabs(payload);
+  } catch (error) {
+    console.error('[tabs] 渲染服务端标签失败', error);
+  }
+}
+
 if (!bridge) {
   addButton.disabled = true;
   collapseButton.disabled = true;
   expandButton.disabled = true;
 } else {
-  bridge.onChanged(renderTabs);
+  bridge.onChanged(renderTabsSafely);
   if (typeof bridge.onThemeChanged === 'function') {
     bridge.onThemeChanged((theme) => applyTheme(theme));
   }
-  bridge.list().then(renderTabs).catch(() => {
+  bridge.list().then(renderTabsSafely).catch((error) => {
+    console.error('[tabs] 读取服务端标签失败', error);
     addButton.disabled = true;
     collapseButton.disabled = true;
     expandButton.disabled = true;

@@ -10,7 +10,7 @@ import { computed } from 'vue';
 
 import { Refresh } from '@element-plus/icons-vue';
 import { ElMessageBox } from 'element-plus';
-import { taskIndeterminate, taskPercent, transferSize } from '../composables/clientTaskDisplay';
+import { durationText as formatDuration, phaseLabel, tablePosition, tableRowProgress, taskIndeterminate, taskPercent, transferSize } from '../composables/clientTaskDisplay';
 
 defineOptions({ name: 'ClientTaskPanel' });
 
@@ -87,14 +87,6 @@ function timeText(ms?: number) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function durationText(ms?: number) {
-  if (!ms || ms < 1000) return '';
-  const seconds = Math.floor(ms / 1000);
-  if (seconds < 60) return `${seconds} 秒`;
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes} 分 ${seconds % 60} 秒`;
-}
-
 function canCancel(t: ClientTask) {
   return isRunningStatus(t.status) && !t.cancelRequested;
 }
@@ -152,20 +144,20 @@ async function onCancel(t: ClientTask) {
           :status="progressStatus(t)"
           :stroke-width="8"
         />
-        <div v-if="t.message" class="step">
-          <span class="step-k">{{ $tr(isRunning(t) ? '正在' : '结果') }}</span>
+        <div v-if="t.message || (t.source === 'dbBackup' && t.phase)" class="step">
+          <span class="step-k">{{ $tr(t.source === 'dbBackup' && t.phase ? phaseLabel(t.phase) : (isRunning(t) ? '正在' : '结果')) }}</span>
           <span>{{ t.message }}</span>
         </div>
+        <pre v-if="t.engine === 'NATIVE' && t.logTail" class="log-tail">{{ t.logTail }}</pre>
         <div class="meta">
-          <span v-if="t.total && t.engine !== 'NATIVE'">{{ t.done }} / {{ t.total }}</span>
+          <span v-if="t.total && t.engine !== 'NATIVE'">{{ tablePosition(t).index }} / {{ tablePosition(t).total }}</span>
+          <span v-if="tableRowProgress(t)?.known">{{ tableRowProgress(t)?.done }} / {{ tableRowProgress(t)?.total }} {{ $tr('行') }}</span>
+          <span v-else-if="tableRowProgress(t)">{{ $tr('本表已处理') }} {{ tableRowProgress(t)?.done }} {{ $tr('行') }}</span>
           <span v-if="t.source === 'dbBackup' && transferSize(t.fileSize)">{{ $tr('文件') }} {{ transferSize(t.fileSize) }}</span>
-          <span v-if="t.source === 'copy' && t.currentRows && isRunning(t)">
-            {{ $tr('当前表') }} {{ t.currentRows }} {{ $tr('行') }}
-          </span>
           <span v-if="t.source === 'copy' && t.copiedRows">
             {{ $tr('累计') }} {{ t.copiedRows }} {{ $tr('行') }}
           </span>
-          <span v-if="durationText(t.elapsedMs)">{{ $tr('耗时') }} {{ durationText(t.elapsedMs) }}</span>
+          <span v-if="formatDuration(t.elapsedMs, isRunning(t))">{{ $tr('耗时') }} {{ formatDuration(t.elapsedMs, isRunning(t)) }}</span>
           <span v-if="t.current && isRunning(t)">{{ $tr('对象') }} {{ t.current }}</span>
           <span class="time">{{ timeText(t.updateTime || t.createTime) }}</span>
         </div>
@@ -285,6 +277,19 @@ async function onCancel(t: ClientTask) {
   margin-right: 6px;
   color: var(--el-color-primary);
   font-weight: 600;
+}
+.log-tail {
+  margin: 6px 0 0;
+  max-height: 88px;
+  overflow: auto;
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--el-text-color-regular);
+  background: var(--el-fill-color-lighter);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 .meta {
   display: flex;
