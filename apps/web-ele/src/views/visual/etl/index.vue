@@ -4738,7 +4738,7 @@ onBeforeUnmount(() => {
 <template>
   <Page
     auto-content-height
-    content-class="flex min-h-0 flex-col"
+    content-class="flex min-h-0 flex-col !p-0"
     class="etl-page"
   >
     <div v-loading="loading" class="etl-shell">
@@ -6592,11 +6592,9 @@ onBeforeUnmount(() => {
 }
 .etl-shell {
   color: var(--el-text-color-primary);
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 10px;
   overflow: hidden;
   background: var(--el-bg-color);
-  /* 铺满 Page 内容区。原先用 100vh - 130px，比实际可用高度矮一截，底部会留空。 */
+  /* 与 SQL 编辑器一样贴齐内容区：Page 默认 p-4 已用 !p-0 去掉，这里不再加外边框和圆角，避免四角露出底色。 */
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
