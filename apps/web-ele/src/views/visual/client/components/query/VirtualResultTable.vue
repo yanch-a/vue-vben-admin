@@ -17,6 +17,7 @@ import {
 } from 'vue';
 
 import { plainTextFromResultSelection } from '../../utils/resultClipboard';
+import type { ResultColumnFilter, ResultSort } from '../../utils/resultGridView';
 
 defineOptions({ name: 'VirtualResultTable' });
 
@@ -26,6 +27,11 @@ const CHECK_WIDTH = 42;
 const ROW_NUM_WIDTH = 56;
 const COL_MIN_WIDTH = 64;
 const COL_DEFAULT_WIDTH = 120;
+/**
+ * 筛选框在列头里：下拉约 52px，输入框还要能看见刚输入的字。
+ * 低于这个宽度时输入框会被列宽裁成 0，条件看起来像没填上。
+ */
+const COL_FILTER_MIN_WIDTH = 148;
 /** 内容超过该字符数时列宽固定为 COL_OVERFLOW_WIDTH，并省略号截断 */
 const COL_CONTENT_CHAR_LIMIT = 200;
 const COL_OVERFLOW_WIDTH = 150;
@@ -54,6 +60,26 @@ const props = defineProps<{
   findActiveKey?: null | string;
   /** 当前单击选中的单元格（行高亮之外再描边） */
   activeCellKey?: null | string;
+  /**
+   * 与 rows 对齐的源行下标。
+   * 筛选、排序之后，可视行的位置不再等于编辑用的行号，事件必须带回源下标。
+   */
+  sourceIndexes?: number[];
+  /** 为 true 时表头提供排序。多结果里未聚焦的表保持紧凑表头。 */
+  gridTools?: boolean;
+  /**
+   * 为 false 时只保留排序，不显示筛选框和冻结按钮。
+   * 未传时和 gridTools 一致。偏好设置用来收起筛选和冻结。
+   */
+  showFilterTools?: boolean;
+  /**
+   * 用来估算列宽和判断「是不是一份新结果」的原始行。
+   * 筛选、排序后的 rows 不能拿来重算列宽，否则列会按剩下的几行缩得很窄。
+   */
+  measureRows?: Record<string, any>[];
+  sort?: ResultSort | null;
+  filters?: Record<string, ResultColumnFilter | undefined>;
+  frozenColumns?: string[];
 }>();
 
 const emit = defineEmits<{
@@ -69,6 +95,10 @@ const emit = defineEmits<{
   'cell-keydown': (event: KeyboardEvent) => void;
   /** 正在编辑的行滚出可视区时，通知父级提交 */
   'edit-offscreen': () => void;
+  /** 点击列名：父级按升序、降序、取消循环 */
+  'sort-column': (column: string) => void;
+  'set-filter': (column: string, filter: ResultColumnFilter) => void;
+  'toggle-freeze': (column: string) => void;
 }>();
 
 const scrollRef = ref<HTMLDivElement | null>(null);
@@ -93,10 +123,14 @@ const colCount = computed(() => props.columns?.length || 0);
  * - 内容很少：按内容自适应（不低于 COL_MIN_WIDTH）
  * 用户拖拽改宽后不再自动重算。
  */
-const colWidths = ref<number[]>([]);
+/**
+ * 列宽按列名保存。冻结会把列换到最左，如果仍按下标保存，
+ * 用户拖过的宽度会套到另一列上。
+ */
+const widthByName = ref<Record<string, number>>({});
 /** 用户手改列宽后不再自动按内容重算 */
 const userResized = ref(false);
-const resizingIndex = ref(-1);
+const resizingName = ref('');
 
 function cellTextLen(value: unknown): number {
   try {
@@ -107,50 +141,140 @@ function cellTextLen(value: unknown): number {
   }
 }
 
-function widthFromMaxChars(maxChars: number): number {
-  if (maxChars > COL_CONTENT_CHAR_LIMIT) return COL_OVERFLOW_WIDTH;
-  const px = Math.ceil(maxChars * CHAR_PX + CELL_PAD_PX);
-  return Math.max(COL_MIN_WIDTH, px);
+/** 打开筛选框时列不能窄于输入框，否则刚输入的条件会被裁掉。 */
+const filterToolsVisible = computed(
+  () => !!props.gridTools && props.showFilterTools !== false,
+);
+
+function columnMinWidth() {
+  return filterToolsVisible.value ? COL_FILTER_MIN_WIDTH : COL_MIN_WIDTH;
 }
 
-function estimateColWidths(): number[] {
-  const cols = props.columns || [];
-  const n = cols.length;
-  if (n <= 0) return [];
+function widthFromMaxChars(maxChars: number): number {
+  const min = columnMinWidth();
+  if (maxChars > COL_CONTENT_CHAR_LIMIT) return Math.max(min, COL_OVERFLOW_WIDTH);
+  const px = Math.ceil(maxChars * CHAR_PX + CELL_PAD_PX);
+  return Math.max(min, px);
+}
 
-  const rows = props.rows || [];
+/** 列宽按原始结果估算。没传 measureRows 时才退回当前可视行。 */
+function rowsForMeasure() {
+  return props.measureRows ?? props.rows ?? [];
+}
+
+function estimateColWidths(): Record<string, number> {
+  const cols = props.columns || [];
+  const widths: Record<string, number> = {};
+  if (!cols.length) return widths;
+
+  const rows = rowsForMeasure();
   const sample = Math.min(rows.length, WIDTH_SAMPLE_ROWS);
-  const maxLens = cols.map((col) => String(col || '').length);
+  const maxLens: Record<string, number> = {};
+  for (const col of cols) maxLens[col] = String(col || '').length;
 
   for (let r = 0; r < sample; r++) {
     const row = rows[r];
     if (!row) continue;
-    for (let c = 0; c < n; c++) {
-      const col = cols[c]!;
+    for (const col of cols) {
       const len = cellTextLen(row[col]);
-      if (len > maxLens[c]!) maxLens[c] = len;
+      if (len > (maxLens[col] || 0)) maxLens[col] = len;
     }
   }
 
-  return maxLens.map((len) => widthFromMaxChars(len));
+  for (const col of cols) widths[col] = widthFromMaxChars(maxLens[col] || 0);
+  return widths;
 }
 
 function initColWidths() {
-  const n = colCount.value;
-  if (n <= 0) {
-    colWidths.value = [];
+  if (colCount.value <= 0) {
+    widthByName.value = {};
     return;
   }
-  colWidths.value = estimateColWidths();
+  const estimated = estimateColWidths();
+  if (!userResized.value) {
+    widthByName.value = estimated;
+    return;
+  }
+  // 只给新出现的列补宽度，已经拖过的列保持用户的宽度。
+  const next = { ...widthByName.value };
+  for (const col of props.columns || []) {
+    if (next[col] == null) next[col] = estimated[col] || COL_DEFAULT_WIDTH;
+  }
+  widthByName.value = next;
 }
 
+function widthOf(name: string) {
+  return widthByName.value[name] || COL_DEFAULT_WIDTH;
+}
 
-function widthAt(index: number) {
-  return colWidths.value[index] || COL_DEFAULT_WIDTH;
+/** 可视下标对应的源行号。没有映射时，两者相同。 */
+function sourceIndex(visual: number) {
+  const mapped = props.sourceIndexes?.[visual];
+  return mapped == null ? visual : mapped;
+}
+
+/**
+ * 源行号到可视位置。滚动时每个像素都可能进来一次，不能对整表做 indexOf。
+ * 映射数组换了才重建；空映射表示没筛选，直接用原行号。
+ */
+let visualLookupSource: number[] | null = null;
+let visualLookup: Map<number, number> | null = null;
+
+function visualIndexOf(index: number) {
+  const list = props.sourceIndexes;
+  if (!list?.length) return index;
+  if (visualLookupSource !== list) {
+    const lookup = new Map<number, number>();
+    for (let i = 0; i < list.length; i++) lookup.set(list[i]!, i);
+    visualLookup = lookup;
+    visualLookupSource = list;
+  }
+  const found = visualLookup!.get(index);
+  return found == null ? -1 : found;
+}
+
+/**
+ * 冻结列的 left。勾选列和行号列已经占住最左侧，数据列从它们右边开始粘住。
+ * 只累加排在前面的冻结列，避免把普通列的宽度算进去。
+ */
+function frozenLeft(index: number): number | null {
+  const name = props.columns[index];
+  if (!name || !props.frozenColumns?.includes(name)) return null;
+  let left = CHECK_WIDTH + ROW_NUM_WIDTH;
+  for (let i = 0; i < index; i++) {
+    const prev = props.columns[i];
+    if (prev && props.frozenColumns.includes(prev)) left += widthOf(prev);
+  }
+  return left;
+}
+
+function colStyle(index: number) {
+  const name = props.columns[index] || '';
+  const left = frozenLeft(index);
+  return {
+    width: `${widthOf(name)}px`,
+    left: left == null ? undefined : `${left}px`,
+  };
+}
+
+function filterOf(column: string): ResultColumnFilter {
+  return props.filters?.[column] || { op: 'contains', text: '' };
+}
+
+function onFilterOp(column: string, op: string) {
+  const current = filterOf(column);
+  const nextOp: ResultColumnFilter['op'] =
+    op === 'equals' || op === 'empty' || op === 'notEmpty' ? op : 'contains';
+  emit('set-filter', column, { op: nextOp, text: current.text });
+}
+
+function onFilterText(column: string, text: string) {
+  const current = filterOf(column);
+  emit('set-filter', column, { op: current.op, text });
 }
 
 const tableWidth = computed(() => {
-  const sum = colWidths.value.reduce((s, w) => s + w, 0);
+  const sum = (props.columns || []).reduce((total, name) => total + widthOf(name), 0);
   return (
     CHECK_WIDTH +
     ROW_NUM_WIDTH +
@@ -158,16 +282,16 @@ const tableWidth = computed(() => {
   );
 });
 
-function findKey(rowIndex: number, col: string) {
-  return `${rowIndex}\0${col}`;
+function findKey(visual: number, col: string) {
+  return `${sourceIndex(visual)}\0${col}`;
 }
 
-function isFindMatch(rowIndex: number, col: string) {
-  return !!props.findMatchKeys?.has(findKey(rowIndex, col));
+function isFindMatch(visual: number, col: string) {
+  return !!props.findMatchKeys?.has(findKey(visual, col));
 }
 
-function isFindActive(rowIndex: number, col: string) {
-  return props.findActiveKey === findKey(rowIndex, col);
+function isFindActive(visual: number, col: string) {
+  return props.findActiveKey === findKey(visual, col);
 }
 
 const bodyHeight = computed(() => rowCount.value * ROW_HEIGHT);
@@ -235,52 +359,54 @@ function toggleRow(index: number, checked: boolean) {
   emitSelection();
 }
 
-function onRowClick(index: number) {
-  currentIndex.value = index;
-  emit('current-change', props.rows[index], index);
-  // 点在行号/空白行区域：只选行，清除单元格焦点
-  emit('cell-activate', index, null);
+function onRowClick(visual: number) {
+  currentIndex.value = visual;
+  // 父级用源下标定位编辑副本，不能把筛选后的可视位置传出去。
+  emit('current-change', props.rows[visual], sourceIndex(visual));
+  emit('cell-activate', sourceIndex(visual), null);
 }
 
-function onRowContextMenu(index: number, event: MouseEvent, col: string | null = null) {
+function onRowContextMenu(visual: number, event: MouseEvent, col: string | null = null) {
   event.preventDefault();
   event.stopPropagation();
-  currentIndex.value = index;
-  const row = props.rows[index];
+  currentIndex.value = visual;
+  const row = props.rows[visual];
   if (!row) return;
-  emit('current-change', row, index);
-  emit('cell-activate', index, col);
+  emit('current-change', row, sourceIndex(visual));
+  emit('cell-activate', sourceIndex(visual), col);
   emit('row-contextmenu', row, event, col);
 }
 
-function onCellClick(index: number, col: string) {
-  currentIndex.value = index;
-  emit('current-change', props.rows[index], index);
-  emit('cell-activate', index, col);
+function onCellClick(visual: number, col: string) {
+  currentIndex.value = visual;
+  emit('current-change', props.rows[visual], sourceIndex(visual));
+  emit('cell-activate', sourceIndex(visual), col);
   if (props.editMode) {
-    emit('cell-click', index, col);
+    emit('cell-click', sourceIndex(visual), col);
   }
 }
 
-function rowClass(index: number) {
+function rowClass(visual: number) {
+  const source = sourceIndex(visual);
   const cls: string[] = [];
-  if (index % 2 === 1) cls.push('is-stripe');
-  if (index === currentIndex.value) cls.push('is-current');
-  if (props.editMode && props.newIndexes?.has(index)) cls.push('is-new-row');
-  if (props.editMode && props.dirtyIndexes?.has(index)) cls.push('is-dirty-row');
+  if (visual % 2 === 1) cls.push('is-stripe');
+  if (visual === currentIndex.value) cls.push('is-current');
+  if (props.editMode && props.newIndexes?.has(source)) cls.push('is-new-row');
+  if (props.editMode && props.dirtyIndexes?.has(source)) cls.push('is-dirty-row');
   return cls.join(' ');
 }
 
-function isEditing(index: number, col: string) {
+function isEditing(visual: number, col: string) {
+  const source = sourceIndex(visual);
   return (
     !!props.editMode &&
-    props.editingCell?.row === index &&
+    props.editingCell?.row === source &&
     props.editingCell?.col === col
   );
 }
 
-function isActiveCell(index: number, col: string) {
-  return props.activeCellKey === `${index}\0${col}`;
+function isActiveCell(visual: number, col: string) {
+  return props.activeCellKey === `${sourceIndex(visual)}\0${col}`;
 }
 
 function onScroll() {
@@ -288,10 +414,10 @@ function onScroll() {
   if (!el) return;
   scrollTop.value = el.scrollTop;
   const cell = props.editingCell;
-  if (
-    cell &&
-    (cell.row < startIndex.value || cell.row >= endIndex.value)
-  ) {
+  if (!cell) return;
+  // editingCell.row 是源下标。筛选后要先换成可视位置，再和滚动窗口比较。
+  const visual = visualIndexOf(cell.row);
+  if (visual < startIndex.value || visual >= endIndex.value) {
     emit('edit-offscreen');
   }
 }
@@ -327,7 +453,10 @@ function scrollToRow(index: number, resetX = false) {
   const el = scrollRef.value;
   if (!el || index < 0) return;
   const max = Math.max(0, rowCount.value - 1);
-  const i = Math.min(max, index);
+  // 调用方传入源行号。视图重排后，源行号可能已经不在原来的可视位置。
+  const visual = visualIndexOf(index);
+  if (visual < 0) return;
+  const i = Math.min(max, visual);
   const target = Math.max(
     0,
     i * ROW_HEIGHT - Math.max(0, (viewportHeight.value - ROW_HEIGHT) / 2),
@@ -350,35 +479,33 @@ let resizeStartX = 0;
 let resizeStartW = 0;
 let resizeRaf = 0;
 
-function onResizeStart(index: number, event: MouseEvent) {
+function onResizeStart(name: string, event: MouseEvent) {
   event.preventDefault();
   event.stopPropagation();
-  resizingIndex.value = index;
+  resizingName.value = name;
   resizeStartX = event.clientX;
-  resizeStartW = widthAt(index);
+  resizeStartW = widthOf(name);
   document.body.classList.add('vrt-col-resizing');
   window.addEventListener('mousemove', onResizeMove);
   window.addEventListener('mouseup', onResizeEnd);
 }
 
 function onResizeMove(event: MouseEvent) {
-  if (resizingIndex.value < 0) return;
-  const index = resizingIndex.value;
+  if (!resizingName.value) return;
+  const name = resizingName.value;
   const next = Math.max(
-    COL_MIN_WIDTH,
+    columnMinWidth(),
     resizeStartW + (event.clientX - resizeStartX),
   );
   if (resizeRaf) cancelAnimationFrame(resizeRaf);
   resizeRaf = requestAnimationFrame(() => {
-    const list = colWidths.value.slice();
-    list[index] = next;
-    colWidths.value = list;
+    widthByName.value = { ...widthByName.value, [name]: next };
     userResized.value = true;
   });
 }
 
 function onResizeEnd() {
-  resizingIndex.value = -1;
+  resizingName.value = '';
   document.body.classList.remove('vrt-col-resizing');
   window.removeEventListener('mousemove', onResizeMove);
   window.removeEventListener('mouseup', onResizeEnd);
@@ -435,12 +562,19 @@ function resetResultScroll() {
 }
 
 watch(
-  () => [
-    props.columns.join('\0'),
-    props.rows?.length || 0,
-    // 同一长度换结果时也重算（取首行签名）
-    props.rows?.[0] ? props.columns.map((c) => String(props.rows[0]?.[c] ?? '')).join('\0') : '',
-  ],
+  () => {
+    // 用原始行而不是筛选后的行。筛选把行数变少时不能把列宽重算窄。
+    const rows = rowsForMeasure();
+    const columns = [...(props.columns || [])].sort();
+    return [
+      // 用排序后的列名。冻结只改变顺序，不应把用户拖好的列宽重算掉。
+      columns.join('\0'),
+      rows.length,
+      rows[0]
+        ? columns.map((c) => String(rows[0]?.[c] ?? '')).join('\0')
+        : '',
+    ];
+  },
   (curr, prev) => {
     if (prev) {
       const colsSame = curr[0] === prev[0];
@@ -461,11 +595,33 @@ watch(
 );
 
 /**
- * 换了一份结果就回到左上角。
- * 只看 rows / columns 引用，单元格原地修改不会把滚动条拽回去。
+ * 换了一份原始结果就回到左上角。
+ * 筛选和排序只换可视行，不把横向滚动拽回第一列，否则正在输入的筛选框会滚出屏幕。
  */
 watch(
-  () => [props.rows, props.columns] as const,
+  () => !!props.gridTools && props.showFilterTools !== false,
+  (tools, prev) => {
+    if (prev == null || tools === prev) return;
+    if (userResized.value) {
+      const min = columnMinWidth();
+      const next = { ...widthByName.value };
+      let changed = false;
+      for (const col of props.columns || []) {
+        if ((next[col] ?? 0) < min) {
+          next[col] = min;
+          changed = true;
+        }
+      }
+      if (changed) widthByName.value = next;
+      return;
+    }
+    // 打开或关掉筛选框时按新的最小宽度重算，已经手拖过的列上面已经保住了。
+    initColWidths();
+  },
+);
+
+watch(
+  () => [props.measureRows ?? props.rows, props.columns] as const,
   (curr, prev) => {
     const prevRows = prev?.[0];
     const nextRows = curr[0];
@@ -488,6 +644,18 @@ watch(
  * 进入/退出编辑会换成另一份行对象，勾选下标不变。
  * 立刻按新数组把勾选行交回父级，避免父级还拿着已经不在表格里的副本。
  */
+watch(
+  () => props.sourceIndexes,
+  (curr, prev) => {
+    // 只在映射数组换成另一份时清空。未筛选时一直是同一个空数组，添加行不会清掉勾选。
+    if (prev != null && curr !== prev && ((curr?.length || 0) > 0 || (prev?.length || 0) > 0)) {
+      selected.value = new Set();
+      currentIndex.value = -1;
+      emit('selection-change', []);
+    }
+  },
+);
+
 watch(
   () => props.rows,
   (rows) => {
@@ -553,15 +721,66 @@ defineExpose({
           v-for="(col, i) in columns"
           :key="col"
           class="vrt-th"
-          :class="{ 'is-resizing': resizingIndex === i }"
-          :style="{ width: widthAt(i) + 'px' }"
+          :class="{
+            'is-resizing': resizingName === col,
+            'is-tools': filterToolsVisible,
+            'is-frozen': frozenLeft(i) != null,
+            'is-sorted': sort?.column === col,
+          }"
+          :style="colStyle(i)"
           :title="col"
         >
-          {{ col }}
+          <div class="vrt-th-top">
+            <button
+              v-if="gridTools"
+              type="button"
+              class="vrt-sort"
+              :title="$tr('点击切换升序、降序或取消排序')"
+              @click="emit('sort-column', col)"
+            >
+              <span class="vrt-col-name">{{ col }}</span>
+              <span v-if="sort?.column === col" class="vrt-sort-mark">
+                {{ sort.direction === 'asc' ? '↑' : '↓' }}
+              </span>
+            </button>
+            <span v-else class="vrt-col-name">{{ col }}</span>
+            <button
+              v-if="filterToolsVisible"
+              type="button"
+              class="vrt-freeze"
+              :class="{ 'is-on': frozenColumns?.includes(col) }"
+              :title="frozenColumns?.includes(col) ? $tr('取消冻结') : $tr('冻结到左侧')"
+              @click="emit('toggle-freeze', col)"
+            >
+              {{ $tr('冻') }}
+            </button>
+          </div>
+          <div v-if="filterToolsVisible" class="vrt-th-filter" @mousedown.stop>
+            <select
+              class="vrt-filter-op"
+              :value="filterOf(col).op"
+              :aria-label="`${col} ${$tr('筛选方式')}`"
+              @change="onFilterOp(col, ($event.target as HTMLSelectElement).value)"
+            >
+              <option value="contains">{{ $tr('包含') }}</option>
+              <option value="equals">{{ $tr('等于') }}</option>
+              <option value="empty">{{ $tr('为空') }}</option>
+              <option value="notEmpty">{{ $tr('非空') }}</option>
+            </select>
+            <input
+              v-if="filterOf(col).op === 'contains' || filterOf(col).op === 'equals'"
+              class="vrt-filter-text"
+              type="text"
+              :value="filterOf(col).text"
+              :placeholder="filterOf(col).op === 'equals' ? $tr('等于') : $tr('包含')"
+              :aria-label="`${col} ${$tr('筛选')}`"
+              @input="onFilterText(col, ($event.target as HTMLInputElement).value)"
+            />
+          </div>
           <span
             class="vrt-resizer"
             :title="$tr('拖动调整列宽')"
-            @mousedown="onResizeStart(i, $event)"
+            @mousedown="onResizeStart(col, $event)"
           />
         </div>
       </div>
@@ -623,8 +842,9 @@ defineExpose({
                 'is-find-match': isFindMatch(item.index, col),
                 'is-find-active': isFindActive(item.index, col),
                 'is-active-cell': isActiveCell(item.index, col),
+                'is-frozen': frozenLeft(i) != null,
               }"
-              :style="{ width: widthAt(i) + 'px' }"
+              :style="colStyle(i)"
               :title="formatCell(item.row[col])"
               @click.stop="onCellClick(item.index, col)"
               @contextmenu.stop="onRowContextMenu(item.index, $event, col)"
@@ -641,7 +861,7 @@ defineExpose({
                     ($event.target as HTMLInputElement).value,
                   )
                 "
-                @blur="emit('cell-blur', item.index, col)"
+                @blur="emit('cell-blur', sourceIndex(item.index), col)"
                 @keydown="emit('cell-keydown', $event)"
               />
               <!-- 行内 span：选区落在文本上，而不是块级 div 的末尾，避免复制多一个换行 -->
@@ -707,6 +927,84 @@ defineExpose({
   height: 32px;
   line-height: 32px;
 }
+.vrt-th.is-tools {
+  height: auto;
+  line-height: 18px;
+  padding: 2px 8px 4px;
+}
+.vrt-th-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.vrt-col-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vrt-sort {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.vrt-sort-mark {
+  flex: none;
+  color: var(--el-color-primary);
+}
+.vrt-freeze {
+  flex: none;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 3px;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.vrt-freeze.is-on {
+  border-color: var(--el-color-primary);
+  color: var(--el-color-primary);
+}
+.vrt-th-filter {
+  display: flex;
+  gap: 4px;
+  margin-top: 2px;
+}
+.vrt-filter-op,
+.vrt-filter-text {
+  box-sizing: border-box;
+  height: 20px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 3px;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-primary);
+  font-size: 11px;
+  font-weight: 400;
+}
+.vrt-filter-op {
+  width: 52px;
+  flex: none;
+}
+.vrt-filter-text {
+  width: 0;
+  flex: 1;
+  /* 至少露出几个字。列宽本身也不低于筛选框所需宽度。 */
+  min-width: 48px;
+  padding: 0 4px;
+}
 .vrt-th.is-resizing {
   background: var(--el-color-primary-light-9);
 }
@@ -750,6 +1048,19 @@ defineExpose({
 .vrt-header .vrt-rownum {
   z-index: 5;
   background: var(--el-fill-color-light);
+}
+.vrt-th.is-frozen,
+.vrt-td.is-frozen {
+  position: sticky;
+  z-index: 3;
+}
+.vrt-header .vrt-th.is-frozen {
+  z-index: 4;
+  background: var(--el-fill-color-light);
+}
+.vrt-tr .vrt-td.is-frozen {
+  z-index: 2;
+  background: inherit;
 }
 .vrt-header .vrt-rownum {
   text-align: center;

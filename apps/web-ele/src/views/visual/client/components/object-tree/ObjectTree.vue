@@ -74,7 +74,12 @@ const emit = defineEmits<{
   /** 单击 schema/owner：同步编辑器当前命名空间。 */
   selectSchema: (payload: { instanceName: string; schemaName: string }) => void;
   /** 单击表节点：供 F11 打开表 */
-  selectTable: (payload: { instanceName: string; tableName: string; schemaName?: string }) => void;
+  selectTable: (payload: {
+    instanceName: string;
+    tableName: string;
+    rawTableName?: string;
+    schemaName?: string;
+  }) => void;
   openSavedQuery: (payload: {
       id: number | string;
       queryName: string;
@@ -609,6 +614,7 @@ function onNodeClick(data: any, node: any) {
     emit('selectTable', {
       instanceName: data.instanceName,
       tableName: data.name,
+      rawTableName: data.rawTableName,
       schemaName: data.schemaName,
     });
   }
@@ -1229,6 +1235,8 @@ defineExpose({
   locateTarget,
   closeContextMenu: closeCtxMenu,
   openBlankContextMenu: onBlankContextMenu,
+  /** 当前高亮节点，Ctrl+V 用来判断粘贴到哪个库。 */
+  currentNode: () => treeRef.value?.getCurrentNode?.() || null,
 });
 </script>
 

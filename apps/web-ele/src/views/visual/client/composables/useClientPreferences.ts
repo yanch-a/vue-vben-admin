@@ -7,6 +7,7 @@
  * - AI 对话字号（助手浮窗消息、输入区、SQL 卡片）
  * - 对象树是否隐藏表备注
  * - 连接页签是否精简标题（只显示连接名；环境是页签左上角小标识）
+ * - 结果表是否隐藏列筛选和冻结（排序仍保留）
  *
  * @author yanch
  */
@@ -42,6 +43,11 @@ export interface ClientPreferences {
    * 环境小标识与是否精简无关，始终浮在页签左上角，不占用标题位置。
    */
   compactConnectionTitle: boolean;
+  /**
+   * 结果表隐藏列筛选和冻结按钮。
+   * 默认显示。关掉后已填写的筛选和冻结由结果面板清掉，避免条件还在但无法修改。
+   */
+  hideResultFilterAndFreeze: boolean;
 }
 
 const defaults: ClientPreferences = {
@@ -53,6 +59,7 @@ const defaults: ClientPreferences = {
   connectionColors: {},
   hideTableComments: false,
   compactConnectionTitle: false,
+  hideResultFilterAndFreeze: false,
 };
 
 const TABS_LEFT_MIN = 80;
@@ -118,6 +125,7 @@ function load(): ClientPreferences {
       connectionColors: normalizeConnectionColors(parsed?.connectionColors),
       hideTableComments: parsed?.hideTableComments === true,
       compactConnectionTitle: parsed?.compactConnectionTitle === true,
+      hideResultFilterAndFreeze: parsed?.hideResultFilterAndFreeze === true,
     };
   } catch {
     return { ...defaults };
@@ -174,6 +182,7 @@ watch(
           connectionColors: state.connectionColors,
           hideTableComments: state.hideTableComments,
           compactConnectionTitle: state.compactConnectionTitle,
+          hideResultFilterAndFreeze: state.hideResultFilterAndFreeze,
         }),
       );
     } catch {
@@ -250,6 +259,13 @@ export function useClientPreferences() {
     },
   });
 
+  const hideResultFilterAndFreeze = computed({
+    get: () => state.hideResultFilterAndFreeze,
+    set: (v: boolean) => {
+      state.hideResultFilterAndFreeze = !!v;
+    },
+  });
+
   function setQueryTabsPlacement(v: QueryTabsPlacement) {
     queryTabsPlacement.value = v;
   }
@@ -279,6 +295,7 @@ export function useClientPreferences() {
     aiChatFontSize,
     hideTableComments,
     compactConnectionTitle,
+    hideResultFilterAndFreeze,
     setQueryTabsPlacement,
     getConnectionColor,
     setConnectionColor,

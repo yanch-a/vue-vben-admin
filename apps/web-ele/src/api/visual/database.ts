@@ -160,8 +160,25 @@ export function getTablesWithColumns(dbConfigId: any, instanceName: any) {
 }
 
 /**
- * 获取表 DDL
+ * 同一连接内复制表。结构用原生命令或建表语句，数据用 INSERT INTO ... SELECT，行留在数据库服务器上。
  */
+export function copyTable(data: {
+  dbConfigId: number | string
+  sourceInstance: string
+  sourceSchema?: string
+  sourceTable: string
+  targetInstance: string
+  targetSchema?: string
+}) {
+  return request({
+    url: databaseUrl + 'copyTable',
+    method: 'post',
+    data,
+    timeout: 0,
+  })
+}
+
+/** 获取表 DDL */
 export function getTableDDL(dbConfigId: any, instanceName: any, tableName: any) {
   return request({
     url:

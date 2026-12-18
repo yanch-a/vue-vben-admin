@@ -21,7 +21,7 @@ import {
 // 路由离开守卫已停用，如需恢复请同时恢复 onBeforeRouteLeave 导入
 import { useRouter } from 'vue-router';
 
-import { executeDdl, executeDml, executeDmlBatch, executeSql, executeSqlBatch, cancelSql, explainPlan, exportSqlExcel, exportSqlInsert, exportTableSchemaExcel, getInstances, getObjectScript, getTableColumns, getTableDDL, getTableInfo, getTables } from '#/api/visual/database';
+import { executeDdl, executeDml, executeDmlBatch, executeSql, executeSqlBatch, cancelSql, explainPlan, exportSqlExcel, exportSqlInsert, exportTableSchemaExcel, copyTable, getInstances, getObjectScript, getTableColumns, getTableDDL, getTableInfo, getTables } from '#/api/visual/database';
 import { getDatabaseMetadataScope } from '#/api/visual/databaseMetadataCache';
 import { feedbackSchemaDoc } from '#/api/ai/agent';
 import {
@@ -51,6 +51,13 @@ import {
 } from './utils/connectionObjectFilter';
 
 import type { TreeCtxAction } from './components/object-tree/ObjectTreeContextMenu.vue';
+import {
+  bareTableName,
+  clearCopiedTable,
+  readCopiedTable,
+  rememberCopiedTable,
+  resolvePasteTarget,
+} from './utils/tableClipboard';
 
 import ChangeWindowBadge from './components/ChangeWindowBadge.vue';
 import ClientToolbar from './components/ClientToolbar.vue';
@@ -699,6 +706,7 @@ const databaseToolVisible = ref(false);
 const selectedTreeTable = ref<{
   instanceName: string;
   tableName: string;
+  rawTableName?: string;
   schemaName?: string;
 } | null>(null);
 
@@ -1395,9 +1403,99 @@ function onOpenTable(payload: {
 function onSelectTreeTable(payload: {
   instanceName: string;
   tableName: string;
+  rawTableName?: string;
   schemaName?: string;
 }) {
   selectedTreeTable.value = payload;
+}
+
+/** 记住对象树上的表，粘贴时才在数据库里真正复制。 */
+function rememberTreeTable(node: {
+  instanceName?: string;
+  name?: string;
+  tableName?: string;
+  rawTableName?: string;
+  schemaName?: string;
+}) {
+  if (!activeConnection.value) {
+    ElMessage.warning('请先打开数据库连接');
+    return;
+  }
+  const schemaName = node.schemaName || '';
+  const tableName = bareTableName(schemaName, node.rawTableName || node.name || node.tableName);
+  const instanceName = node.instanceName || '';
+  if (!instanceName || !tableName) {
+    ElMessage.warning('请先选中一张表');
+    return;
+  }
+  rememberCopiedTable({
+    dbConfigId: activeConnection.value.id,
+    instanceName,
+    schemaName,
+    tableName,
+    label: tableName,
+  });
+  ElMessage.success(`已复制表 ${tableName}，可在 Tables 上粘贴`);
+}
+
+/** 把已复制的表粘贴到目标库，新表名由服务端在原名后加 _copy。 */
+async function pasteCopiedTable(node?: {
+  nodeType?: string;
+  objectKind?: string;
+  instanceName?: string;
+  schemaName?: string;
+  name?: string;
+} | null) {
+  const copied = readCopiedTable();
+  if (!copied) {
+    ElMessage.warning('请先复制一张表');
+    return;
+  }
+  if (!activeConnection.value) {
+    ElMessage.warning('请先打开数据库连接');
+    return;
+  }
+  if (String(copied.dbConfigId) !== String(activeConnection.value.id)) {
+    clearCopiedTable();
+    ElMessage.warning('请在复制该表的同一连接里粘贴');
+    return;
+  }
+  const target = resolvePasteTarget({
+    node,
+    activeInstance: activeTab.value?.instanceName,
+    activeSchema: activeTab.value?.schemaName,
+  });
+  if (!target?.instanceName) {
+    ElMessage.warning('请先选择要粘贴到的数据库');
+    return;
+  }
+  try {
+    const place = target.schemaName
+      ? `${target.instanceName} / ${target.schemaName}`
+      : target.instanceName;
+    await ElMessageBox.confirm(
+      `将在「${place}」中复制表「${copied.label}」。新表名在原名后加 _copy，结构和数据都在数据库服务器上完成。`,
+      '粘贴表',
+      { type: 'info', confirmButtonText: '复制', cancelButtonText: '取消' },
+    );
+  } catch {
+    return;
+  }
+  try {
+    const res: any = await copyTable({
+      dbConfigId: activeConnection.value.id,
+      sourceInstance: copied.instanceName,
+      sourceSchema: copied.schemaName,
+      sourceTable: copied.tableName,
+      targetInstance: target.instanceName,
+      targetSchema: target.schemaName,
+    });
+    const data = res?.data || res;
+    ElMessage.success(data?.message || `已复制为 ${data?.tableName || copied.label + '_copy'}`);
+    await objectTreeRef.value?.reloadTables?.(target.instanceName, target.schemaName || undefined);
+  } catch (e: any) {
+    ElMessage.error(e?.msg || e?.message || '复制表失败');
+  }
 }
 
 /** 查看表信息弹窗 */
@@ -1492,6 +1590,25 @@ async function openAlterTableDesigner(payload: {
   } finally {
     tableDesigner.loading = false;
   }
+}
+
+/**
+ * 结果区「改变表」：沿用对象树同一套设计器。
+ * 库名按 SQL 限定名解析，避免 MySQL 的 `其他库`.`表` 去当前库里找表。
+ */
+function onAlterResultTable() {
+  const conn = activeConnection.value;
+  const tab = activeTab.value;
+  const ref = resultTableRef.value;
+  if (!conn || !tab?.instanceName || !ref?.table) {
+    ElMessage.warning('当前结果不能识别成单表，请从对象树打开「改变表」');
+    return;
+  }
+  void openAlterTableDesigner({
+    instanceName: metadataInstanceName(ref, conn.dbType, tab.instanceName),
+    tableName: ref.table,
+    schemaName: ref.schema || '',
+  });
 }
 
 /** 双击左侧已保存查询：打开/激活编辑器 */
@@ -1825,6 +1942,12 @@ async function onTreeContextAction(payload: {
       }
       return;
     }
+    case 'copyTable':
+      rememberTreeTable(node);
+      return;
+    case 'pasteTable':
+      await pasteCopiedTable(node);
+      return;
     case 'exportTableExcel':
       await exportTableAsExcel(instanceName, tableName, node.schemaName);
       return;
@@ -3620,6 +3743,32 @@ function onGlobalKeydown(e: KeyboardEvent) {
     openAiAssistant();
     return;
   }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'c' || e.key === 'C' || e.key === 'v' || e.key === 'V')) {
+    const target = e.target as HTMLElement | null;
+    const tag = target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return;
+    if (target?.closest?.('.monaco-editor, .el-dialog, .el-message-box')) return;
+    // 只在对象树里接管，避免结果表格和编辑器里的复制被抢走。
+    if (!target?.closest?.('.object-tree')) return;
+    const key = e.key.toLowerCase();
+    if (key === 'c') {
+      if (!selectedTreeTable.value) return;
+      e.preventDefault();
+      e.stopPropagation();
+      rememberTreeTable({
+        instanceName: selectedTreeTable.value.instanceName,
+        tableName: selectedTreeTable.value.tableName,
+        rawTableName: selectedTreeTable.value.rawTableName,
+        schemaName: selectedTreeTable.value.schemaName,
+      });
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    const current = objectTreeRef.value?.currentNode?.() || null;
+    void pasteCopiedTable(current);
+    return;
+  }
   if (e.key !== 'F11') return;
   // 仅当焦点在客户端工作区时响应，避免整页全屏
   if (!activeConnection.value) return;
@@ -4189,6 +4338,7 @@ onBeforeUnmount(() => {
               @export-sql="onExportSqlInsert"
               @ask-ai-fix="onAskAiFix"
               @focus-result-set="onFocusResultSet"
+              @alter-table="onAlterResultTable"
               :plan="activeTab.plan ?? null"
               :can-analyze="explainAnalyzeSupported"
               :prod="activeConnectionProd"

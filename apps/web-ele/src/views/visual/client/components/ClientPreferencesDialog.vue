@@ -24,6 +24,7 @@ const {
   aiChatFontSize,
   hideTableComments,
   compactConnectionTitle,
+  hideResultFilterAndFreeze,
   SQL_FONT_MIN,
   SQL_FONT_MAX,
   UI_FONT_MIN,
@@ -126,6 +127,12 @@ const {
         <ElCheckbox v-model="compactConnectionTitle">{{ $tr('精简链接标题') }}</ElCheckbox>
         <div class="font-size-hint">
           {{ $tr('勾选后连接栏只显示连接名称。环境用页签左上角的小标记表示，不占用标题位置，悬停仍可看到环境、类型和主机') }}
+        </div>
+      </ElFormItem>
+      <ElFormItem :label="$tr('结果表')">
+        <ElCheckbox v-model="hideResultFilterAndFreeze">{{ $tr('隐藏冻结和筛选') }}</ElCheckbox>
+        <div class="font-size-hint">
+          {{ $tr('勾选后结果表不显示列筛选和冻结。已经填写的筛选和冻结会去掉，排序仍可点击列名切换') }}
         </div>
       </ElFormItem>
       <ElFormItem :label="$tr('对象树')">

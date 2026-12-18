@@ -505,6 +505,84 @@ describe('表设计器数据库适配', () => {
     ).toEqual(['latin1_swedish_ci', 'latin1_general_ci', 'latin1_bin']);
   });
 
+  it('常用改表：加列、改类型、加索引、改备注，MySQL 和 PostgreSQL 都生成可执行语句', () => {
+    function changedModel(dbType: string): { original: TableDesignModel; changed: TableDesignModel } {
+      const original = createModel(dbType);
+      original.tableName = 'orders';
+      original.columns[0]!.originalName = original.columns[0]!.name;
+      original.columns.push({
+        autoIncrement: false,
+        comment: '名称',
+        dataType: 'VARCHAR',
+        defaultValue: '',
+        id: 'column-name',
+        length: '40',
+        name: 'name',
+        nullable: true,
+        primary: false,
+        scale: '',
+      });
+      original.columns[1]!.originalName = 'name';
+      const changed: TableDesignModel = JSON.parse(JSON.stringify(original));
+      changed.comment = '订单';
+      changed.columns[1]!.dataType = 'VARCHAR';
+      changed.columns[1]!.length = '80';
+      changed.columns[1]!.comment = '客户名';
+      changed.columns.push({
+        autoIncrement: false,
+        comment: '备注',
+        dataType: 'VARCHAR',
+        defaultValue: '',
+        id: 'column-note',
+        length: '200',
+        name: 'note',
+        nullable: true,
+        primary: false,
+        scale: '',
+      });
+      changed.indexes.push({
+        id: 'idx-name',
+        name: 'idx_orders_name',
+        type: 'BTREE',
+        unique: false,
+        columns: ['name'],
+        descendingColumns: [],
+      });
+      return { original, changed };
+    }
+
+    const mysql = changedModel('MY_SQL');
+    const mysqlSql = generateTableDesignSql({
+      dbType: 'MY_SQL',
+      mode: 'alter',
+      model: mysql.changed,
+      original: mysql.original,
+      schema: 'app',
+    });
+    expect(mysqlSql.errors).toEqual([]);
+    expect(mysqlSql.sql).toContain('MODIFY COLUMN `name` VARCHAR(80)');
+    expect(mysqlSql.sql).toContain("COMMENT '客户名'");
+    expect(mysqlSql.sql).toContain('ADD COLUMN `note` VARCHAR(200)');
+    expect(mysqlSql.sql).toContain('CREATE INDEX `idx_orders_name`');
+    expect(mysqlSql.sql).toContain('COMMENT = \'订单\'');
+
+    const pg = changedModel('POSTGRE_SQL');
+    const pgSql = generateTableDesignSql({
+      dbType: 'POSTGRE_SQL',
+      mode: 'alter',
+      model: pg.changed,
+      original: pg.original,
+      schema: 'public',
+    });
+    expect(pgSql.errors).toEqual([]);
+    expect(pgSql.sql).toContain('ALTER COLUMN "name" TYPE VARCHAR(80)');
+    expect(pgSql.sql).toContain('COMMENT ON COLUMN "public"."orders"."name" IS \'客户名\'');
+    expect(pgSql.sql).toContain('ADD COLUMN "note" VARCHAR(200)');
+    expect(pgSql.sql).toContain('COMMENT ON COLUMN "public"."orders"."note" IS \'备注\'');
+    expect(pgSql.sql).toContain('CREATE INDEX "idx_orders_name"');
+    expect(pgSql.sql).toContain('COMMENT ON TABLE "public"."orders" IS \'订单\'');
+  });
+
   it('各方言族表信息选项互不混用字符集/排序规则', () => {
     const mysql = resolveTableDesignerProfile('MY_SQL').options.map((item) => item.key);
     const pg = resolveTableDesignerProfile('POSTGRE_SQL').options.map((item) => item.key);

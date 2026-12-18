@@ -26,6 +26,8 @@ export type TreeCtxAction =
   | 'dropTable'
   | 'alterTable'
   | 'copyDdl'
+  | 'copyTable'
+  | 'pasteTable'
   | 'exportTableExcel'
   | 'exportTableSql'
   | 'openSavedQuery'
@@ -158,6 +160,7 @@ function onAction(action: TreeCtxAction) {
         <div class="item" @click="onAction('refreshTables')">{{ $tr('刷新') }}</div>
         <div class="divider" />
         <div class="item" @click="onAction('createTable')">{{ $tr('创建表') }}</div>
+        <div class="item" @click="onAction('pasteTable')">{{ $tr('粘贴表 (Ctrl+V)') }}</div>
         <div class="item" @click="onAction('copyDbToHost')">{{ $tr('将表复制到不同主机') }}</div>
       </template>
       <template v-else-if="isProgramFolder()">
@@ -186,6 +189,7 @@ function onAction(action: TreeCtxAction) {
         <div class="item danger" @click="onAction('dropTable')">{{ $tr('删除表') }}</div>
         <div class="item" @click="onAction('alterTable')">{{ $tr('改变表') }}</div>
         <div class="item" @click="onAction('copyDdl')">{{ $tr('复制 DDL') }}</div>
+        <div class="item" @click="onAction('copyTable')">{{ $tr('复制表 (Ctrl+C)') }}</div>
         <div class="item" @click="onAction('copyDbToHost')">{{ $tr('将表复制到不同主机') }}</div>
         <div class="divider" />
         <div class="item" @click="onAction('exportTableExcel')">{{ $tr('导出为 Excel') }}</div>

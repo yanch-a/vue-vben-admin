@@ -576,7 +576,7 @@ function save(): void {
         <ElTabPane :label="`${$tr('字段')} (${form.columns.length})`" name="columns">
           <div class="tab-toolbar">
             <ElButton type="primary" plain size="small" @click="addColumn">+ {{ $tr('添加字段') }}</ElButton>
-            <span class="toolbar-hint">{{ $tr('类型支持搜索及原生声明；长度、精度独立设置。默认值按 SQL 表达式填写，字符串须加单引号。') }}</span>
+            <span class="toolbar-hint">{{ $tr(mode === 'alter' ? '改类型、长度或备注后保存会生成 ALTER。新字段用「添加字段」，索引用「索引」页。默认值按 SQL 表达式填写，字符串须加单引号。' : '类型支持搜索及原生声明；长度、精度独立设置。默认值按 SQL 表达式填写，字符串须加单引号。') }}</span>
           </div>
           <ElTable :data="form.columns" border stripe size="small" max-height="430" row-key="id">
             <ElTableColumn type="index" width="46" align="center" />

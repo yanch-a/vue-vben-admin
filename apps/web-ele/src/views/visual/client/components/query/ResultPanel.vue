@@ -12,6 +12,8 @@
  * - 单表没有可用主键：按本次查询里可回写的全部字段旧值定位；保存前先数每一行匹配条数，多条则整批不改
  * - 联表：改哪张表就必须带上该表主键，只按主键 UPDATE，不按全列定位
  * - 结果表用虚拟滚动（非 ElTable）：避免 1000 行 × N 列挂上万个单元格组件把页面打到 GB 级
+ * - 列头可筛选、排序、冻结。视图只改展示，编辑和查找仍用源行下标
+ * - 偏好里可隐藏筛选和冻结。列宽按原始结果估算，筛选不会把列挤窄
  *
  * @author yanch
  */
@@ -74,7 +76,15 @@ import {
   sameDbValue,
   toSheetText,
 } from '../../utils/resultSheetValue';
+import { useClientPreferences } from '../../composables/useClientPreferences';
 import { isClientPolicyError } from '../../utils/sqlWriteGuard';
+import {
+  applyResultGridView,
+  cycleResultSort,
+  isActiveColumnFilter,
+  type ResultColumnFilter,
+  type ResultSort,
+} from '../../utils/resultGridView';
 import VirtualResultTable from './VirtualResultTable.vue';
 import CellContentDrawer from './CellContentDrawer.vue';
 import ExplainPlanPanel from './ExplainPlanPanel.vue';
@@ -134,6 +144,8 @@ const emit = defineEmits<{
   askAiFix: (arg0: { sql: string; error: string }) => void;
   /** 多条结果里点某一条，父级把它设为导出 / 编辑目标 */
   'focus-result-set': (index: number) => void;
+  /** 当前结果能识别成单表时，打开表设计器做加列、改类型、索引和备注 */
+  'alter-table': () => void;
 }>();
 
 const canExport = computed(
@@ -218,6 +230,42 @@ const columns = computed(() => props.result?.columns || []);
 const tableRows = computed(() => props.result?.rows || []);
 const displayRows = computed(() =>
   editMode.value ? editRows.value : tableRows.value,
+);
+/**
+ * 筛选、排序、冻结只影响当前这份结果。换一次查询就清空，
+ * 避免上一张表的列名把新结果滤成空表。
+ */
+const gridFilters = ref<Record<string, ResultColumnFilter>>({});
+const gridSort = ref<ResultSort | null>(null);
+const frozenColumns = ref<string[]>([]);
+const gridView = computed(() => {
+  const filtering = Object.values(gridFilters.value).some((filter) => isActiveColumnFilter(filter));
+  let pinned: Set<number> | undefined;
+  // 只有真的在筛行时才钉住未保存行。平时不要读取脏行集合，否则每改一个单元格都会重算整表。
+  if (filtering && editMode.value) {
+    pinned = new Set<number>();
+    newRowIndexes.value.forEach((index) => pinned!.add(index));
+    dirtyIndexSet.value.forEach((index) => pinned!.add(index));
+  }
+  return applyResultGridView({
+    columns: columns.value,
+    rows: displayRows.value,
+    filters: gridFilters.value,
+    sort: gridSort.value,
+    frozenColumns: frozenColumns.value,
+    pinnedSourceIndexes: pinned,
+    formatCell: displayCell,
+  });
+});
+const hasColumnFilter = computed(() =>
+  Object.values(gridFilters.value).some((filter) => isActiveColumnFilter(filter)),
+);
+const { preferences } = useClientPreferences();
+/** 偏好关掉后不渲染筛选框和冻结按钮。排序仍可点列名。 */
+const showResultFilterTools = computed(() => !preferences.hideResultFilterAndFreeze);
+/** 联表没有唯一的一张表可以改，单表结果才提供「改变表」。 */
+const canAlterTable = computed(
+  () => !isJoinQuery.value && !!props.tableRef?.table && !editMode.value,
 );
 const dbType = computed(() => props.dbType || 'MY_SQL');
 const isMongo = computed(() => isMongoDbType(dbType.value));
@@ -1960,7 +2008,49 @@ function onDocumentMouseDown(e: MouseEvent) {
   onGlobalMouseDownCloseMenu(e);
 }
 
-/** 在单元格文本中重建 Ctrl+F 命中列表 */
+function onSortColumn(column: string) {
+  gridSort.value = cycleResultSort(gridSort.value, column);
+}
+
+function onSetColumnFilter(column: string, filter: ResultColumnFilter) {
+  const next = { ...gridFilters.value };
+  // 为空 / 非空立即生效。包含和等于要等用户输入文本，空文本等于取消这一列。
+  if (filter.op === 'empty' || filter.op === 'notEmpty' || filter.text.trim()) {
+    next[column] = filter;
+  } else {
+    delete next[column];
+  }
+  gridFilters.value = next;
+}
+
+function onToggleFreeze(column: string) {
+  const current = frozenColumns.value;
+  frozenColumns.value = current.includes(column)
+    ? current.filter((name) => name !== column)
+    : [...current, column];
+}
+
+function clearColumnFilters() {
+  gridFilters.value = {};
+}
+
+function clearGridView() {
+  gridFilters.value = {};
+  gridSort.value = null;
+  frozenColumns.value = [];
+}
+
+watch(
+  () => preferences.hideResultFilterAndFreeze,
+  (hidden) => {
+    if (!hidden) return;
+    // 筛选框和冻结按钮收起来之后，留着的条件没法再改，直接回到完整结果。
+    clearColumnFilters();
+    frozenColumns.value = [];
+  },
+);
+
+/** 在当前视图里重建 Ctrl+F 命中。row 保存源下标，滚动时再换回可视位置。 */
 function rebuildFindHits() {
   const q = findQuery.value.trim().toLowerCase();
   if (!q) {
@@ -1968,15 +2058,16 @@ function rebuildFindHits() {
     findMatchIndex.value = 0;
     return;
   }
-  const rows = displayRows.value;
-  const cols = columns.value;
+  const view = gridView.value;
   const hits: FindHit[] = [];
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    if (!row) continue;
-    for (const col of cols) {
+  for (let i = 0; i < view.rows.length; i++) {
+    const row = view.rows[i];
+    // 空映射表示没有筛选，可视行号就是源行号。
+    const source = view.sourceIndexes.length ? view.sourceIndexes[i] : i;
+    if (!row || source == null) continue;
+    for (const col of view.columns) {
       if (displayCell(row[col]).toLowerCase().includes(q)) {
-        hits.push({ row: i, col });
+        hits.push({ row: source, col });
       }
     }
   }
@@ -2139,9 +2230,16 @@ watch(displayRows, (rows) => {
 });
 
 watch(
-  () => [props.result?.rows, props.result?.columns, editMode.value] as const,
+  () => [props.result?.rows, props.result?.columns, editMode.value, gridSort.value, frozenColumns.value, gridFilters.value] as const,
   () => {
     if (findVisible.value) rebuildFindHits();
+  },
+);
+
+watch(
+  () => props.result,
+  () => {
+    clearGridView();
   },
 );
 
@@ -2208,6 +2306,16 @@ defineExpose({ confirmLeaveSheet, isSaving: () => sheetSaving.value, hasPendingE
       </ElTabs>
       <div class="header-right">
         <template v-if="activeTab !== 'plan'">
+          <ElButton
+            v-if="showResultFilterTools && activeTab === 'result'"
+            link
+            type="primary"
+            :disabled="!hasColumnFilter"
+            :title="$tr('去掉每一列上的筛选，排序和冻结保留')"
+            @click="clearColumnFilters"
+          >
+            {{ $tr('清除所有筛选项') }}
+          </ElButton>
           <span v-if="tableHintText" class="table-hint">
             {{ tableHintText }}
           </span>
@@ -2239,6 +2347,15 @@ defineExpose({ confirmLeaveSheet, isSaving: () => sheetSaving.value, hasPendingE
             </ElButton>
           </template>
           <template v-else>
+            <ElButton
+              v-if="canAlterTable"
+              link
+              type="primary"
+              :title="$tr('打开表设计器：加列、改类型、索引和备注，保存前可以预览语句')"
+              @click="emit('alter-table')"
+            >
+              {{ $tr('改变表') }}
+            </ElButton>
             <ElButton
               link
               type="primary"
@@ -2372,8 +2489,18 @@ defineExpose({ confirmLeaveSheet, isSaving: () => sheetSaving.value, hasPendingE
               <VirtualResultTable
                 v-if="index === focusedSet"
                 :ref="bindFocusedTable"
-                :rows="displayRows"
-                :columns="columns"
+                :rows="gridView.rows"
+                :columns="gridView.columns"
+                :source-indexes="gridView.sourceIndexes"
+                :measure-rows="displayRows"
+                grid-tools
+                :show-filter-tools="showResultFilterTools"
+                :sort="gridSort"
+                :filters="gridFilters"
+                :frozen-columns="frozenColumns"
+                @sort-column="onSortColumn"
+                @set-filter="onSetColumnFilter"
+                @toggle-freeze="onToggleFreeze"
                 :empty-text="$tr('查询成功，无数据')"
                 :edit-mode="editMode"
                 :editing-cell="editingCell"
@@ -2412,8 +2539,18 @@ defineExpose({ confirmLeaveSheet, isSaving: () => sheetSaving.value, hasPendingE
         <div v-if="result?.columns?.length" class="table-fill">
           <VirtualResultTable
             ref="tableElRef"
-            :rows="displayRows"
-            :columns="columns"
+            :rows="gridView.rows"
+            :columns="gridView.columns"
+            :source-indexes="gridView.sourceIndexes"
+            :measure-rows="displayRows"
+            grid-tools
+            :show-filter-tools="showResultFilterTools"
+            :sort="gridSort"
+            :filters="gridFilters"
+            :frozen-columns="frozenColumns"
+            @sort-column="onSortColumn"
+            @set-filter="onSetColumnFilter"
+            @toggle-freeze="onToggleFreeze"
             :empty-text="$tr('查询成功，无数据')"
             :edit-mode="editMode"
             :editing-cell="editingCell"
@@ -2471,6 +2608,12 @@ defineExpose({ confirmLeaveSheet, isSaving: () => sheetSaving.value, hasPendingE
       class="result-status"
     >
       <span>{{ $tr('共') }} {{ statusRowCount }} {{ $tr('行') }}</span>
+      <span v-if="hasColumnFilter">
+        · {{ $tr('筛选后') }} {{ gridView.rows.length }} {{ $tr('行') }}
+      </span>
+      <ElButton v-if="hasColumnFilter || gridSort || frozenColumns.length" link type="primary" @click="clearGridView">
+        {{ $tr('清除筛选排序') }}
+      </ElButton>
       <span v-if="selectedIndex >= 0">
         · {{ $tr('当前第') }} {{ selectedIndex + 1 }} {{ $tr('行') }}
       </span>
