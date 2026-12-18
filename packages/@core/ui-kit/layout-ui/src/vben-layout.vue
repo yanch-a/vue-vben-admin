@@ -27,6 +27,12 @@ import {
   LayoutSidebar,
   LayoutTabbar,
 } from './components';
+import HeaderFoldButton from './components/widgets/header-fold-button.vue';
+import {
+  HEADER_FOLD_RESERVE,
+  HEADER_FOLD_RIGHT,
+  HEADER_FOLD_SIZE,
+} from './components/widgets/header-fold';
 import { resolveHeaderHiddenOnScroll } from './header-scroll-state';
 import { useLayout } from './hooks/use-layout';
 
@@ -72,6 +78,7 @@ const props = withDefaults(defineProps<Props>(), {
 const emit = defineEmits<{
   sideMouseLeave: [];
   toggleSidebar: [];
+  'update:headerHidden': [value: boolean];
   'update:sidebarWidth': [value: number];
 }>();
 const sidebarDraggable = defineModel<boolean>('sidebarDraggable', {
@@ -456,6 +463,43 @@ const showHeaderLogo = computed(() => {
   return !isSideMode.value || isMixedNav.value || props.isMobile;
 });
 
+/**
+ * 顶栏开着时才提供收起挂片。全屏内容布局没有这条顶栏，不显示。
+ */
+const showHeaderFold = computed(
+  () => props.headerVisible && !isFullContent.value,
+);
+
+/**
+ * 展开时在顶栏右侧垂直居中，收起后仍留在右上角。
+ * 头像那一组另留出一段右边距，避免和这个按钮叠在一起。
+ */
+const headerFoldStyle = computed((): CSSProperties => {
+  const top = props.headerHidden
+    ? HEADER_FOLD_RIGHT
+    : Math.max((props.headerHeight - HEADER_FOLD_SIZE) / 2, 0);
+  return {
+    top: `${top}px`,
+    zIndex: headerZIndex.value + 2,
+  };
+});
+
+const headerTrailingStyle = computed((): CSSProperties | undefined => {
+  if (!showHeaderFold.value) {
+    return undefined;
+  }
+  return {
+    paddingRight: `${HEADER_FOLD_RESERVE}px`,
+  };
+});
+
+const headerCollapsed = computed({
+  get: () => props.headerHidden,
+  set: (value: boolean) => {
+    emit('update:headerHidden', value);
+  },
+});
+
 watch(
   () => props.isMobile,
   (isMobile) => {
@@ -660,6 +704,7 @@ const layoutStaticHeaderTarget = `#${idLayoutStaticHeader}`;
             :is-mobile="isMobile"
             :show="!isFullContent && !headerHidden"
             :sidebar-width="sidebarWidth"
+            :style="headerTrailingStyle"
             :theme="headerTheme"
             :width="mainStyle.width"
             :z-index="headerZIndex"
@@ -695,6 +740,14 @@ const layoutStaticHeaderTarget = `#${idLayoutStaticHeader}`;
           </LayoutTabbar>
         </div>
       </Teleport>
+
+      <!-- 挂在顶栏外面：顶栏收起时自身会滑出可视区，小三角必须留下来。 -->
+      <HeaderFoldButton
+        v-if="showHeaderFold"
+        v-model:collapsed="headerCollapsed"
+        :class="headerTheme"
+        :style="headerFoldStyle"
+      />
 
       <div
         :id="idLayoutScroll"

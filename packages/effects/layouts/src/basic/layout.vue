@@ -212,6 +212,15 @@ function toggleSidebar() {
   });
 }
 
+/** 记住顶栏收起状态。头像、退出那一条收起后，小三角仍可再展开。 */
+function toggleHeaderHidden(hidden: boolean) {
+  updatePreferences({
+    header: {
+      hidden,
+    },
+  });
+}
+
 function clearPreferencesAndLogout() {
   emit('clearPreferencesAndLogout');
 }
@@ -299,6 +308,7 @@ const headerSlots = computed(() => {
     :z-index="preferences.app.zIndex"
     @side-mouse-leave="handleSideMouseLeave"
     @toggle-sidebar="toggleSidebar"
+    @update:header-hidden="toggleHeaderHidden"
     @update:sidebar-collapse="
       (value: boolean) => updatePreferences({ sidebar: { collapsed: value } })
     "

@@ -3,9 +3,11 @@ export const standaloneMessages: Record<string, Record<string, string>> = {
   'en-US': {
     'common.cancel': 'Cancel',
     'common.collapse': 'Collapse',
+    'common.collapse-header': 'Collapse header',
     'common.confirm': 'Confirm',
     'common.confirm-title': 'Please Confirm',
     'common.expand': 'Expand',
+    'common.expand-header': 'Expand header',
     'common.prompt': 'Prompt',
     'common.reset': 'Reset',
     'common.submit': 'Submit',
@@ -14,9 +16,11 @@ export const standaloneMessages: Record<string, Record<string, string>> = {
   'zh-CN': {
     'common.cancel': '取消',
     'common.collapse': '收起',
+    'common.collapse-header': '收起顶栏',
     'common.confirm': '确认',
     'common.confirm-title': '请确认',
     'common.expand': '展开',
+    'common.expand-header': '展开顶栏',
     'common.prompt': '提示',
     'common.reset': '重置',
     'common.submit': '提交',
