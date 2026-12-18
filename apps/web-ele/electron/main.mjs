@@ -1,4 +1,4 @@
-import { readFile, stat } from 'node:fs/promises';
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,6 @@ import {
   BrowserWindow,
   ipcMain,
   Menu,
-  nativeTheme,
   net,
   protocol,
   session,
@@ -21,6 +20,11 @@ import {
 import { ServerConfigStore } from './config-store.mjs';
 import { RENDERER_API_PREFIX } from './server-url.mjs';
 import { createStreamingFetch, forwardApiRequest } from './api-proxy.mjs';
+import {
+  cssColorToHex,
+  DEFAULT_SHELL_THEME,
+  sanitizeShellTheme,
+} from './shell-theme.mjs';
 
 const electronDirectory = path.dirname(fileURLToPath(import.meta.url));
 const rendererDirectory = path.resolve(electronDirectory, '..', 'dist');
@@ -32,10 +36,8 @@ const isRendererSmokeTest =
 const isAnySmokeTest = isSmokeTest || isRendererSmokeTest;
 /** 显式使用 Chromium 的分块网络请求，不能由 net.fetch 再缓存整个上传体。 */
 const streamingApiFetch = createStreamingFetch((options) => net.request(options));
-/** 标签栏高度，需与 tabs/style.css 中的 40px 保持一致。 */
-const TAB_BAR_HEIGHT = 40;
-/** 折叠后的纤细高度，需与 tabs/style.css 中的 24px 保持一致。 */
-const TAB_BAR_COLLAPSED_HEIGHT = 24;
+/** 顶栏高度，需与 tabs/style.css 里 .bar 的 40px 保持一致。 */
+const TITLE_BAR_HEIGHT = 40;
 
 let configStore;
 /** 同一窗口内同时在线的服务端。键是服务端配置 ID。 */
@@ -45,8 +47,11 @@ const serversById = new Map();
 /** 已经注册过 lemon:// 的会话分区，避免重复注册导致抛错。 */
 const registeredPartitions = new Set();
 let activeTabId = null;
-/** 服务端标签栏是否折叠；默认展开，偏好持久化在 server-config.json。 */
-let tabBarCollapsed = false;
+/** 菜单下拉打开时，顶栏视图盖住整个客户区，用来承接自定义菜单。 */
+let chromeOverlayOpen = false;
+/** 当前业务页上报的主题。启动时先用上次记下的颜色，避免顶栏闪成系统色。 */
+let appShellTheme = { ...DEFAULT_SHELL_THEME };
+let shellThemeFile = '';
 /** @type {import('electron').BaseWindow | null} */
 let mainWindow = null;
 /** @type {import('electron').WebContentsView | null} */
@@ -273,9 +278,9 @@ function serverTabByWebContents(webContents) {
 function tabsPayload() {
   return {
     activeId: activeTabId,
-    collapsed: tabBarCollapsed,
     locale: desktopLocale,
-    theme: shellTheme(),
+    platform: process.platform,
+    theme: appShellTheme,
     tabs: [...serverTabs.values()].map((tab) => ({
       id: tab.server.id,
       name: tab.server.name,
@@ -284,41 +289,79 @@ function tabsPayload() {
   };
 }
 
-/** 当前标签栏占用的客户区高度。 */
-function currentTabBarHeight() {
-  return tabBarCollapsed ? TAB_BAR_COLLAPSED_HEIGHT : TAB_BAR_HEIGHT;
-}
-
-/** 壳层（菜单栏/标签栏/选择器）跟随系统亮暗。 */
-function shellTheme() {
-  return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
-}
-
-/** 主窗口客户区底色，与标签栏主题一致。 */
+/** 窗口客户区底色。用主题背景的不透明近似值，避免拖动窗口时露白。 */
 function shellBackgroundColor() {
-  return shellTheme() === 'dark' ? '#0f172a' : '#e8eef6';
+  return cssColorToHex(appShellTheme.background) || '#1c1e23';
 }
 
-/** 服务端选择器窗口底色。 */
-function selectorBackgroundColor() {
-  return shellTheme() === 'dark' ? '#0f172a' : '#f4f7fb';
-}
-
-/** 把系统主题同步到窗口底色与标签栏；系统切换时由 nativeTheme.updated 触发。 */
+/** 把业务页主题应用到顶栏和窗口底色。 */
 function applyShellTheme() {
-  const theme = shellTheme();
-  const mainBg = shellBackgroundColor();
-  const selectorBg = selectorBackgroundColor();
+  const background = shellBackgroundColor();
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.setBackgroundColor(mainBg);
+    mainWindow.setBackgroundColor(background);
   }
   if (selectorWindow && !selectorWindow.isDestroyed()) {
-    selectorWindow.setBackgroundColor(selectorBg);
+    selectorWindow.setBackgroundColor(background);
   }
   if (tabBarView && !tabBarView.webContents.isDestroyed()) {
-    tabBarView.webContents.send('lemon-shell:theme', theme);
+    tabBarView.webContents.send('lemon-shell:theme', appShellTheme);
   }
-  broadcastTabs();
+}
+
+/** 只接受当前正在显示的服务端上报的主题，避免后台标签把顶栏改掉。 */
+function acceptShellTheme(webContents, raw) {
+  const active = activeServerWebContents();
+  if (!active || webContents.id !== active.id) {
+    return;
+  }
+  const theme = sanitizeShellTheme(raw);
+  if (!theme) {
+    return;
+  }
+  const previous = JSON.stringify(appShellTheme);
+  appShellTheme = theme;
+  applyShellTheme();
+  if (JSON.stringify(theme) !== previous) {
+    void persistShellTheme(theme);
+  }
+}
+
+async function loadShellTheme() {
+  if (!shellThemeFile) {
+    return;
+  }
+  try {
+    const theme = sanitizeShellTheme(JSON.parse(await readFile(shellThemeFile, 'utf8')));
+    if (theme) {
+      appShellTheme = theme;
+    }
+  } catch {
+    // 没有记录或文件损坏时继续用默认深色顶栏。
+  }
+}
+
+async function persistShellTheme(theme) {
+  if (!shellThemeFile || isAnySmokeTest) {
+    return;
+  }
+  try {
+    const directory = path.dirname(shellThemeFile);
+    const temporaryFile = `${shellThemeFile}.${process.pid}.tmp`;
+    await mkdir(directory, { recursive: true });
+    await writeFile(temporaryFile, `${JSON.stringify(theme)}\n`, 'utf8');
+    await rename(temporaryFile, shellThemeFile);
+  } catch (error) {
+    console.warn('[desktop] 保存顶栏主题失败', error);
+  }
+}
+
+/** 请当前业务页再报一次主题。页面还没挂载时，它启动后会自己推送。 */
+function requestActiveShellTheme() {
+  const contents = activeServerWebContents();
+  if (!contents || contents.isDestroyed()) {
+    return;
+  }
+  contents.send('lemon-shell:request-theme');
 }
 
 /** 在已打开的服务端标签间循环切换。 */
@@ -360,8 +403,8 @@ async function closeActiveServerTab() {
 }
 
 /**
- * 在 WebContents 上拦截壳层快捷键，避免业务页抢占 Ctrl+Tab / Ctrl+F4。
- * Ctrl+W 不拦截，留给查询编辑器关页签。
+ * 顶栏快捷键。原生菜单已经拿掉，加速键改在这里处理。
+ * Ctrl+W 不拦截，留给业务页里的查询页签。
  */
 function attachShellShortcuts(webContents) {
   if (!webContents || webContents.isDestroyed() || webContents.__lemonShellShortcuts) {
@@ -369,50 +412,63 @@ function attachShellShortcuts(webContents) {
   }
   webContents.__lemonShellShortcuts = true;
   webContents.on('before-input-event', (event, input) => {
-    if (input.type !== 'keyDown') {
+    if (input.type !== 'keyDown' || input.isAutoRepeat) {
       return;
     }
     const key = String(input.key || '');
-    const ctrl = input.control || input.meta;
-    if (!ctrl) {
-      return;
-    }
-    // Ctrl+Tab / Ctrl+Shift+Tab
-    if (key === 'Tab') {
+    const ctrl = Boolean(input.control || input.meta);
+    const alt = Boolean(input.alt);
+    const shift = Boolean(input.shift);
+    const run = (action) => {
       event.preventDefault();
-      void cycleServerTab(input.shift ? -1 : 1);
+      void performChromeAction(action);
+    };
+    if (ctrl && key === 'Tab') {
+      run(shift ? 'previous-server' : 'next-server');
       return;
     }
-    // Ctrl+F4 关闭当前服务端
-    if (key === 'F4' && !input.alt && !input.shift) {
-      event.preventDefault();
-      void closeActiveServerTab();
+    if (ctrl && key === 'F4' && !alt && !shift) {
+      run('close-server');
       return;
     }
-    // Ctrl+1..9
-    if (/^[1-9]$/.test(key) && !input.alt && !input.shift) {
+    if (ctrl && /^[1-9]$/.test(key) && !alt && !shift) {
       event.preventDefault();
       void activateServerTabAt(Number(key) - 1);
+      return;
+    }
+    if (ctrl && key === ',' && !alt && !shift) {
+      run('connect-server');
+      return;
+    }
+    if (ctrl && (key === 'r' || key === 'R') && !alt) {
+      run(shift ? 'force-reload' : 'reload');
+      return;
+    }
+    // Ctrl+=、Ctrl++ 都是放大。减号单独留给缩小。
+    if (ctrl && !alt && (key === '=' || key === '+')) {
+      run('zoom-in');
+      return;
+    }
+    if (ctrl && !alt && !shift && key === '-') {
+      run('zoom-out');
+      return;
+    }
+    if (ctrl && !alt && !shift && key === '0') {
+      run('zoom-reset');
+      return;
+    }
+    if (ctrl && shift && !alt && (key === 'w' || key === 'W')) {
+      run('close-window');
+      return;
+    }
+    if (!ctrl && !alt && !shift && key === 'F12') {
+      run('devtools');
+      return;
+    }
+    if (!ctrl && !alt && !shift && key === 'F11') {
+      run('fullscreen');
     }
   });
-}
-
-
-/**
- * 折叠或展开服务端标签栏，并写回本机偏好。
- * 折叠后仍保留一条纤细条：已连接的环境都列在条上，单击即可切换，不必先展开整栏。
- */
-async function setTabBarCollapsed(collapsed) {
-  tabBarCollapsed = collapsed === true;
-  layoutServerViews();
-  const payload = broadcastTabs();
-  installApplicationMenu();
-  try {
-    await configStore?.setTabBarCollapsed(tabBarCollapsed);
-  } catch (error) {
-    console.warn('[desktop] 保存标签栏折叠偏好失败', error);
-  }
-  return payload;
 }
 
 /** 通知标签栏刷新。页面尚未加载完成时，标签栏会在启动后再拉取一次。 */
@@ -424,7 +480,21 @@ function broadcastTabs() {
   return payload;
 }
 
-/** 按窗口客户区摆放标签栏和全部服务端页面，隐藏的标签继续保留连接。 */
+/** 把顶栏的最大化状态同步给自绘窗口按钮。 */
+function broadcastWindowState() {
+  if (!tabBarView || tabBarView.webContents.isDestroyed() || !mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+  tabBarView.webContents.send('lemon-chrome:window-state', {
+    fullscreen: mainWindow.isFullScreen(),
+    maximized: mainWindow.isMaximized(),
+  });
+}
+
+/**
+ * 按窗口客户区摆放顶栏和全部服务端页面。
+ * 菜单打开时顶栏视图拉到整窗高度并置于最前，业务页仍从 40px 处开始排。
+ */
 function layoutServerViews() {
   if (!mainWindow || mainWindow.isDestroyed()) {
     return;
@@ -435,8 +505,9 @@ function layoutServerViews() {
     width = 1440;
     height = 860;
   }
-  const barHeight = currentTabBarHeight();
-  tabBarView?.setBounds({ x: 0, y: 0, width, height: barHeight });
+  const barHeight = TITLE_BAR_HEIGHT;
+  const chromeHeight = chromeOverlayOpen ? height : barHeight;
+  tabBarView?.setBounds({ x: 0, y: 0, width, height: chromeHeight });
   const contentBounds = {
     height: Math.max(0, height - barHeight),
     width,
@@ -450,6 +521,79 @@ function layoutServerViews() {
     if (visible) {
       mainWindow.contentView.addChildView(tab.view);
     }
+  }
+  // 后加入的视图在上面。菜单打开时把顶栏重新放到内容之上，下拉才点得到。
+  if (chromeOverlayOpen && tabBarView) {
+    mainWindow.contentView.addChildView(tabBarView);
+  }
+}
+
+/**
+ * 顶栏菜单和窗口按钮的动作白名单。
+ * 未知名字直接忽略，避免顶栏页面借此调用任意主进程能力。
+ */
+async function performChromeAction(action) {
+  switch (action) {
+    case 'close-server':
+      await closeActiveServerTab();
+      break;
+    case 'close-window':
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.close();
+      }
+      break;
+    case 'connect-server':
+      await showServerSelector();
+      break;
+    case 'devtools':
+      activeServerWebContents()?.toggleDevTools();
+      break;
+    case 'export-session':
+      activeServerWebContents()?.send('lemon-session:export');
+      break;
+    case 'force-reload':
+      activeServerWebContents()?.reloadIgnoringCache();
+      break;
+    case 'fullscreen':
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setFullScreen(!mainWindow.isFullScreen());
+      }
+      break;
+    case 'import-session':
+      activeServerWebContents()?.send('lemon-session:import');
+      break;
+    case 'minimize':
+      mainWindow?.minimize();
+      break;
+    case 'next-server':
+      await cycleServerTab(1);
+      break;
+    case 'previous-server':
+      await cycleServerTab(-1);
+      break;
+    case 'quit':
+      app.quit();
+      break;
+    case 'reload':
+      activeServerWebContents()?.reload();
+      break;
+    case 'toggle-maximize':
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMaximized()) mainWindow.unmaximize();
+        else mainWindow.maximize();
+      }
+      break;
+    case 'zoom-in':
+      adjustActiveZoom(0.5);
+      break;
+    case 'zoom-out':
+      adjustActiveZoom(-0.5);
+      break;
+    case 'zoom-reset':
+      activeServerWebContents()?.setZoomLevel(0);
+      break;
+    default:
+      break;
   }
 }
 
@@ -473,6 +617,7 @@ function revealActiveTab() {
   if (!isAnySmokeTest && !tab.view.webContents.isDestroyed()) {
     tab.view.webContents.focus();
   }
+  requestActiveShellTheme();
 }
 
 /** 记住上次查看的服务端，下次启动时优先打开它。 */
@@ -491,8 +636,9 @@ async function ensureMainWindow() {
   }
 
   mainWindow = new BaseWindow({
-    autoHideMenuBar: false,
     backgroundColor: shellBackgroundColor(),
+    // 不用系统标题栏和菜单栏，顶栏完全由 tabs 页面自绘，才能跟上应用主题。
+    frame: false,
     height: 900,
     icon: path.join(rendererDirectory, 'logo.png'),
     minHeight: 640,
@@ -509,6 +655,12 @@ async function ensureMainWindow() {
       sandbox: true,
     },
   });
+  // 下拉区域要透明，否则菜单打开时会把业务页涂成一块底色。
+  try {
+    tabBarView.setBackgroundColor('#00000000');
+  } catch (error) {
+    console.warn('[desktop] 顶栏透明背景未生效', error);
+  }
   mainWindow.contentView.addChildView(tabBarView);
   tabBarView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   tabBarView.webContents.on('will-navigate', (event, url) => {
@@ -529,7 +681,10 @@ async function ensureMainWindow() {
     'enter-full-screen',
     'leave-full-screen',
   ]) {
-    mainWindow.on(eventName, () => layoutServerViews());
+    mainWindow.on(eventName, () => {
+      layoutServerViews();
+      broadcastWindowState();
+    });
   }
   mainWindow.on('closed', () => {
     // BaseWindow 不拥有子视图的渲染进程；关闭所有标签和标签栏，避免关窗后保留后台页面。@author yanch
@@ -547,6 +702,7 @@ async function ensureMainWindow() {
   attachShellShortcuts(tabBarView.webContents);
   await tabBarView.webContents.loadFile(tabPage);
   applyShellTheme();
+  broadcastWindowState();
   if (!isRendererSmokeTest) {
     mainWindow.show();
   }
@@ -591,6 +747,11 @@ async function openServerTab(server) {
   });
   secureServerView(view.webContents, server.id);
   attachShellShortcuts(view.webContents);
+  view.webContents.on('did-finish-load', () => {
+    if (activeTabId === server.id) {
+      requestActiveShellTheme();
+    }
+  });
   serverTabs.set(server.id, { server, view });
   mainWindow.contentView.addChildView(view);
   activeTabId = server.id;
@@ -811,7 +972,7 @@ async function showServerSelector() {
     mainWindow?.hide();
   }
   selectorWindow = new BrowserWindow({
-    backgroundColor: selectorBackgroundColor(),
+    backgroundColor: shellBackgroundColor(),
     height: 640,
     maximizable: false,
     minimizable: false,
@@ -907,8 +1068,21 @@ function registerIpcHandlers() {
   ipcMain.handle('lemon-tabs:add', async () => {
     await showServerSelector();
   });
-  ipcMain.handle('lemon-tabs:set-collapsed', async (_event, collapsed) => {
-    return setTabBarCollapsed(collapsed === true);
+  ipcMain.handle('lemon-chrome:perform', async (event, action) => {
+    if (event.sender !== tabBarView?.webContents) {
+      return;
+    }
+    await performChromeAction(String(action ?? ''));
+  });
+  ipcMain.handle('lemon-chrome:set-overlay', (event, open) => {
+    if (event.sender !== tabBarView?.webContents) {
+      return;
+    }
+    chromeOverlayOpen = open === true;
+    layoutServerViews();
+  });
+  ipcMain.on('lemon-shell:set-theme', (event, theme) => {
+    acceptShellTheme(event.sender, theme);
   });
   ipcMain.handle('lemon-i18n:set-locale', (_event, locale) => {
     desktopLocale = normalizeDesktopLocale(locale);
@@ -929,8 +1103,15 @@ function registerIpcHandlers() {
   ipcMain.on('lemon-server:close-selector', () => selectorWindow?.close());
 }
 
-/** 构建跨平台应用菜单，为运行中的客户端保留服务端切换入口。 */
+/**
+ * macOS 仍需要系统菜单栏里的应用菜单。
+ * Windows 和 Linux 不再挂原生菜单，入口都在自绘顶栏里。
+ */
 function installApplicationMenu() {
+  if (process.platform !== 'darwin') {
+    Menu.setApplicationMenu(null);
+    return;
+  }
   const fileSubmenu = [
     {
       label: desktopText('导出临时查询记录', 'Export Temporary Queries'),
@@ -945,16 +1126,13 @@ function installApplicationMenu() {
       },
     },
   ];
-  if (process.platform !== 'darwin') {
-    fileSubmenu.push({ type: 'separator' });
-    fileSubmenu.push({
-      role: 'quit',
-      label: desktopText('退出', 'Quit'),
-    });
-  }
-
+  // 快捷键由 before-input-event 统一处理，这里不再登记 accelerator，避免和顶栏各触发一次。
+  const item = (label, action) => ({
+    click: () => void performChromeAction(action),
+    label,
+  });
   const template = [
-    ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
+    { role: 'appMenu' },
     {
       label: desktopText('文件', 'File'),
       submenu: fileSubmenu,
@@ -962,105 +1140,34 @@ function installApplicationMenu() {
     {
       label: desktopText('服务端', 'Server'),
       submenu: [
-        {
-          accelerator: 'CmdOrCtrl+,',
-          click: () => void showServerSelector(),
-          label: desktopText('连接服务端…', 'Connect Server…'),
-        },
-        {
-          accelerator: 'CmdOrCtrl+Shift+B',
-          click: () => void setTabBarCollapsed(!tabBarCollapsed),
-          label: tabBarCollapsed
-            ? desktopText('显示服务端栏', 'Show Server Bar')
-            : desktopText('隐藏服务端栏', 'Hide Server Bar'),
-        },
+        item(desktopText('连接服务端…', 'Connect Server…'), 'connect-server'),
         { type: 'separator' },
-        {
-          accelerator: 'Ctrl+Tab',
-          click: () => void cycleServerTab(1),
-          label: desktopText('下一个服务端', 'Next Server'),
-        },
-        {
-          accelerator: 'Ctrl+Shift+Tab',
-          click: () => void cycleServerTab(-1),
-          label: desktopText('上一个服务端', 'Previous Server'),
-        },
-        {
-          // Ctrl+W 留给业务页查询编辑器关页签；此处用 Ctrl+F4（Windows 关文档惯例）
-          accelerator: 'Ctrl+F4',
-          click: () => void closeActiveServerTab(),
-          label: desktopText('关闭当前服务端', 'Close Current Server'),
-        },
-        { type: 'separator' },
-        ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({
-          accelerator: `CmdOrCtrl+${n}`,
-          click: () => void activateServerTabAt(n - 1),
-          label: desktopText(`切换到服务端 ${n}`, `Switch to Server ${n}`),
-          visible: false,
-        })),
+        item(desktopText('下一个服务端', 'Next Server'), 'next-server'),
+        item(desktopText('上一个服务端', 'Previous Server'), 'previous-server'),
+        item(desktopText('关闭当前服务端', 'Close Current Server'), 'close-server'),
       ],
     },
     {
       label: desktopText('视图', 'View'),
       submenu: [
-        {
-          accelerator: 'CmdOrCtrl+R',
-          click: () => activeServerWebContents()?.reload(),
-          label: desktopText('重新加载', 'Reload'),
-        },
-        {
-          accelerator: 'CmdOrCtrl+Shift+R',
-          click: () => activeServerWebContents()?.reloadIgnoringCache(),
-          label: desktopText('强制重新加载', 'Force Reload'),
-        },
+        item(desktopText('重新加载', 'Reload'), 'reload'),
+        item(desktopText('强制重新加载', 'Force Reload'), 'force-reload'),
         { type: 'separator' },
-        {
-          accelerator: 'CmdOrCtrl+Plus',
-          click: () => adjustActiveZoom(0.5),
-          label: desktopText('放大', 'Zoom In'),
-        },
-        {
-          accelerator: 'CmdOrCtrl+-',
-          click: () => adjustActiveZoom(-0.5),
-          label: desktopText('缩小', 'Zoom Out'),
-        },
-        {
-          accelerator: 'CmdOrCtrl+0',
-          click: () => activeServerWebContents()?.setZoomLevel(0),
-          label: desktopText('实际大小', 'Actual Size'),
-        },
+        item(desktopText('放大', 'Zoom In'), 'zoom-in'),
+        item(desktopText('缩小', 'Zoom Out'), 'zoom-out'),
+        item(desktopText('实际大小', 'Actual Size'), 'zoom-reset'),
         { type: 'separator' },
-        {
-          accelerator: 'F12',
-          click: () => activeServerWebContents()?.toggleDevTools(),
-          label: desktopText('开发者工具', 'Toggle Developer Tools'),
-        },
-        { type: 'separator' },
-        {
-          role: 'togglefullscreen',
-          label: desktopText('切换全屏', 'Toggle Full Screen'),
-        },
+        item(desktopText('开发者工具', 'Toggle Developer Tools'), 'devtools'),
+        item(desktopText('切换全屏', 'Toggle Full Screen'), 'fullscreen'),
       ],
     },
-    // 自定义窗口菜单：不把 Cmd/Ctrl+W 绑到关窗口，留给查询编辑器关页签
     {
       label: desktopText('窗口', 'Window'),
       submenu: [
-        { role: 'minimize', label: desktopText('最小化', 'Minimize') },
-        { role: 'zoom', label: desktopText('缩放', 'Zoom') },
-        { type: 'separator' },
-        ...(process.platform === 'darwin'
-          ? [{ role: 'front', label: desktopText('前置全部窗口', 'Bring All to Front') }]
-          : []),
-        {
-          accelerator: 'CmdOrCtrl+Shift+W',
-          click: () => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.close();
-            }
-          },
-          label: desktopText('关闭窗口', 'Close Window'),
-        },
+        item(desktopText('最小化', 'Minimize'), 'minimize'),
+        item(desktopText('缩放', 'Zoom'), 'toggle-maximize'),
+        { role: 'front', label: desktopText('前置全部窗口', 'Bring All to Front') },
+        item(desktopText('关闭窗口', 'Close Window'), 'close-window'),
       ],
     },
   ];
@@ -1090,14 +1197,9 @@ if (!hasSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     desktopLocale = normalizeDesktopLocale(app.getLocale());
-    // 菜单栏与壳层 UI 跟随操作系统亮/暗主题
-    nativeTheme.themeSource = 'system';
-    nativeTheme.on('updated', () => {
-      applyShellTheme();
-      installApplicationMenu();
-    });
+    shellThemeFile = path.join(app.getPath('userData'), 'shell-theme.json');
+    await loadShellTheme();
     configStore = new ServerConfigStore(path.join(app.getPath('userData'), 'server-config.json'));
-    tabBarCollapsed = (await configStore.read()).tabBarCollapsed === true;
     registerIpcHandlers();
     installApplicationMenu();
     if (isRendererSmokeTest) {

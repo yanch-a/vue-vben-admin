@@ -1,4 +1,4 @@
-import { createApp, watch, watchEffect } from 'vue';
+import { createApp, nextTick, watch, watchEffect } from 'vue';
 
 import { registerAccessDirective } from '@vben/access';
 import { registerLoadingDirective } from '@vben/common-ui';
@@ -23,6 +23,8 @@ import { setupAdminPlusCompat } from './compat/admin-plus';
 import { registerPermissionsDirective } from './compat/permissions';
 import { registerVabComponents } from './compat/vab';
 import {
+  bindDesktopShellThemeRequests,
+  publishDesktopShellTheme,
   setDesktopAuthenticated,
   setDesktopLocale,
 } from './desktop/runtime';
@@ -128,7 +130,29 @@ async function bootstrap(namespace: string) {
     }
   });
 
+  // 桌面顶栏不在 Vue 页面里，主题一变就把顶栏背景色推给壳层。
+  if (window.lemonDesktop?.isDesktop) {
+    bindDesktopShellThemeRequests();
+    const pushShellTheme = () => {
+      void nextTick(() => publishDesktopShellTheme());
+    };
+    watch(
+      () => [
+        preferences.theme.builtinType,
+        preferences.theme.colorPrimary,
+        preferences.theme.mode,
+        preferences.theme.semiDarkHeader,
+      ],
+      pushShellTheme,
+    );
+    // 登录后主布局才出现，顶栏颜色要以那一块为准再送一次。
+    watch(() => router.currentRoute.value.fullPath, pushShellTheme);
+  }
+
   app.mount('#app');
+  if (window.lemonDesktop?.isDesktop) {
+    void nextTick(() => publishDesktopShellTheme());
+  }
 }
 
 export { bootstrap };

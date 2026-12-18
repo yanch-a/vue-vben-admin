@@ -23,6 +23,9 @@ class FakeElement {
     this.classNames = classNames;
     // 直接挂在实例上。vm 里用 getter 时 this 会指向包装对象，类名会写丢。
     this.classList = {
+      contains(name) {
+        return classNames.has(name);
+      },
       toggle(name, force) {
         if (force) classNames.add(name);
         else classNames.delete(name);
@@ -42,6 +45,25 @@ class FakeElement {
     this.clientWidth = 240;
     this.offsetLeft = 0;
     this.offsetWidth = 80;
+    const style = {};
+    style.setProperty = (name, value) => {
+      style[name] = value;
+    };
+    this.style = style;
+  }
+
+  querySelectorAll(selector) {
+    const found = [];
+    const visit = (node) => {
+      if (selector === '.menu-btn' && node.className === 'menu-btn') {
+        found.push(node);
+      }
+      for (const child of node.children ?? []) {
+        visit(child);
+      }
+    };
+    visit(this);
+    return found;
   }
 
   setAttribute(name, value) {
@@ -92,26 +114,27 @@ function flushView() {
 function loadRenderer(bridge) {
   const documentElement = new FakeElement();
   const body = new FakeElement();
-  const tabs = new FakeElement('tabs');
+  const titlebar = new FakeElement('titlebar');
+  const menus = new FakeElement('menus');
+  const servers = new FakeElement('servers');
+  const moreButton = new FakeElement('server-more');
   const addButton = new FakeElement('add-server');
-  const collapseButton = new FakeElement('toggle-collapse');
-  const collapsedStrip = new FakeElement('collapsed-strip');
-  const collapsedTabs = new FakeElement('collapsed-tabs');
-  const collapsedLabel = new FakeElement('collapsed-label');
-  const expandButton = new FakeElement('expand-bar');
-  collapsedStrip.hidden = true;
-  body.append(
-    tabs,
-    addButton,
-    collapseButton,
-    collapsedStrip,
-    collapsedTabs,
-    collapsedLabel,
-    expandButton,
-  );
+  const drag = new FakeElement('drag');
+  const minimizeButton = new FakeElement('win-min');
+  const maximizeButton = new FakeElement('win-max');
+  const closeButton = new FakeElement('win-close');
+  const popup = new FakeElement('popup');
+  const popupBackdrop = new FakeElement('popup-backdrop');
+  const popupPanel = new FakeElement('popup-panel');
+  moreButton.hidden = true;
+  popup.hidden = true;
+  titlebar.append(menus, servers, moreButton, addButton, drag, minimizeButton, maximizeButton, closeButton);
+  popup.append(popupBackdrop, popupPanel);
+  body.append(titlebar, popup);
 
   const document = {
     documentElement,
+    addEventListener() {},
     createElement: () => new FakeElement(),
     querySelector: (selector) => body.querySelector(selector),
   };
@@ -119,6 +142,7 @@ function loadRenderer(bridge) {
     console,
     document,
     window: {
+      innerWidth: 1200,
       lemonServerTabs: bridge,
       matchMedia: () => ({ matches: false }),
     },
@@ -129,69 +153,94 @@ function loadRenderer(bridge) {
   });
   return {
     addButton,
-    collapseButton,
-    collapsedStrip,
-    collapsedTabs,
     documentElement,
-    expandButton,
-    tabs,
+    menus,
+    moreButton,
+    popup,
+    popupPanel,
+    servers,
   };
 }
 
-/** 取标签按钮里的服务名。 */
-function tabName(button) {
-  return button?.children.find((node) => node.className === 'tab__name' || node.className === 'collapsed-tab__name')
-    ?.textContent;
+/** 取服务按钮里的名称。 */
+function serverName(button) {
+  return button?.children.find((node) => node.className === 'server__name')?.textContent;
 }
 
-test('服务端标签能画出当前服务，加号和折叠按钮保持可点', async () => {
+test('顶栏画出当前服务和主菜单，加号保持可点', async () => {
   const calls = [];
   let notify = () => {};
   const payload = {
     activeId: 'prod',
-    collapsed: false,
     locale: 'zh-CN',
+    platform: 'win32',
     tabs: [{ id: 'prod', name: '生产库', url: 'http://127.0.0.1:7806/lmdb' }],
-    theme: 'light',
+    theme: { mode: 'light', background: 'rgb(255, 255, 255)', foreground: 'rgb(15, 23, 42)' },
   };
   const view = loadRenderer({
     activate: async (id) => calls.push(['activate', id]),
-    add: async () => calls.push(['add']),
     close: async (id) => calls.push(['close', id]),
     list: async () => payload,
     onChanged: (listener) => {
       notify = listener;
     },
     onThemeChanged: () => {},
-    setCollapsed: async (collapsed) => {
-      calls.push(['setCollapsed', collapsed]);
-      return { ...payload, collapsed };
-    },
+    perform: async (action) => calls.push(['perform', action]),
   });
 
   await flushView();
 
-  assert.equal(tabName(view.tabs.children[0]), '生产库');
+  assert.equal(serverName(view.servers.children[0]), '生产库');
+  assert.equal(view.servers.children.length, 1);
+  assert.equal(view.moreButton.hidden, true);
   assert.equal(view.addButton.disabled, false);
-  assert.equal(view.collapseButton.disabled, false);
-  assert.equal(view.documentElement.classNames.has('bar-collapsed'), false);
+  assert.equal(view.menus.children[0].textContent, '文件');
+  assert.equal(view.documentElement.dataset.mode, 'light');
+  assert.equal(view.documentElement.style['--bar-bg'], 'rgb(255, 255, 255)');
 
   view.addButton.click();
-  view.collapseButton.click();
   await flushView();
+  assert.deepEqual(calls, [['perform', 'connect-server']]);
 
-  assert.deepEqual(calls, [['add'], ['setCollapsed', true]]);
-  assert.equal(view.documentElement.classNames.has('bar-collapsed'), true);
-  assert.equal(view.collapseButton.attributes.get('aria-expanded'), 'false');
-  assert.equal(view.collapsedStrip.hidden, false);
-  assert.equal(tabName(view.collapsedTabs.children[0]), '生产库');
-  assert.equal(view.expandButton.disabled, false);
+  view.menus.children[0].click();
+  assert.equal(view.popup.hidden, false);
+  assert.equal(view.popupPanel.children[0].children[0].textContent, '导出临时查询记录');
 
   notify({
     ...payload,
     activeId: 'test',
     tabs: [{ id: 'test', name: '测试库', url: 'http://localhost/lmdb' }],
   });
-  assert.equal(tabName(view.tabs.children[0]), '测试库');
+  assert.equal(serverName(view.servers.children[0]), '测试库');
   assert.equal(view.addButton.disabled, false);
+  assert.equal(view.popup.hidden, true);
+});
+
+test('超过 3 个服务时只露出包含当前服务的 3 个，其余进下拉', async () => {
+  const tabs = [
+    { id: 'a', name: '甲', url: 'http://a/lmdb' },
+    { id: 'b', name: '乙', url: 'http://b/lmdb' },
+    { id: 'c', name: '丙', url: 'http://c/lmdb' },
+    { id: 'd', name: '丁', url: 'http://d/lmdb' },
+  ];
+  const view = loadRenderer({
+    activate: async () => {},
+    close: async () => {},
+    list: async () => ({ activeId: 'd', locale: 'zh-CN', platform: 'win32', tabs, theme: { mode: 'dark' } }),
+    onChanged: () => {},
+    onThemeChanged: () => {},
+    perform: async () => {},
+  });
+
+  await flushView();
+
+  const visible = view.servers.children.map((button) => serverName(button));
+  assert.deepEqual(visible, ['乙', '丙', '丁']);
+  assert.equal(view.moreButton.hidden, false);
+  assert.equal(view.moreButton.textContent, '+1');
+
+  view.moreButton.click();
+  assert.equal(view.popup.hidden, false);
+  assert.equal(view.popupPanel.children[0].children[0].textContent, '甲');
+  assert.equal(view.popupPanel.children[0].children[1].textContent, 'http://a/lmdb');
 });

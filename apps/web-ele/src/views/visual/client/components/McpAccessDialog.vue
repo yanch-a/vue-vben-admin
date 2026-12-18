@@ -127,7 +127,7 @@ function statusText(row: any) {
   <ElDialog v-model="visible" :title="$tr('MCP 接入')" width="760px" append-to-body>
     <div v-loading="loading" class="mcp-access">
       <p class="hint">
-        {{ $tr('每个用户都可以申请 AppKey。模型工具用这把密钥调用时，权限与你在客户端中的权限相同。没有权限的库、表和 ETL 不会返回，也不能执行。') }}
+        {{ $tr('每个用户都可以申请 AppKey。模型工具用这把密钥调用时，权限与你在客户端中的权限相同。没有权限的库、表和 ETL 不会返回，也不能执行。可用 create_connection 新建属于你的数据库连接并拿回 connectionId，再用 query_sql 只读查数。') }}
       </p>
       <div class="endpoint">
         <span>{{ $tr('MCP 地址') }}</span>
@@ -183,7 +183,7 @@ function statusText(row: any) {
       <div class="policy">
         <h4>{{ $tr('敏感操作') }}</h4>
         <p class="hint">
-          {{ $tr('默认不允许 INSERT、UPDATE、DELETE 和 DDL。这些语句需要你在客户端里手动执行。管理员打开开关后，仍然只按该用户自己的写权限执行。') }}
+          {{ $tr('默认不允许 INSERT、UPDATE、DELETE 和 DDL（大模型想改数必须由管理员在此打开对应开关，且你对该库本身有写权限）。新建连接 create_connection 不受这些写入开关限制，但演示模式下仍会拦截。写入语句也可在客户端里手动执行。') }}
         </p>
         <template v-if="policy.canManagePolicy">
           <div class="switches">

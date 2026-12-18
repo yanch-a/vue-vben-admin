@@ -1,25 +1,42 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-mode="dark">
   <head>
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self'"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'"
     />
-    <title>服务端</title>
+    <title>Lemon DB Client</title>
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
-    <div class="bar">
-      <div id="tabs" class="tabs" role="tablist"></div>
-      <button id="add-server" class="add" type="button">+</button>
-      <button id="toggle-collapse" class="collapse" type="button" aria-expanded="true">▴</button>
-      <div id="collapsed-strip" class="collapsed-strip" hidden>
-        <span class="expand__label" id="collapsed-label">服务端</span>
-        <!-- 收起后仍列出全部已连接环境；下拉会被 24px 视图裁掉，所以直接铺成可点标签。 -->
-        <div id="collapsed-tabs" class="collapsed-tabs" role="tablist"></div>
-        <button id="expand-bar" class="expand-only" type="button" title="显示服务端栏">▾</button>
+    <!-- 自绘顶栏：菜单、服务和窗口按钮在同一行，背景由应用主题写入。 -->
+    <header class="bar" id="titlebar">
+      <nav class="menus" id="menus" aria-label="主菜单"></nav>
+      <div class="servers" id="servers" role="tablist" aria-label="服务端"></div>
+      <button id="server-more" class="tool" type="button" hidden></button>
+      <button id="add-server" class="tool" type="button">+</button>
+      <div class="drag" id="drag"></div>
+      <div class="window-controls">
+        <button id="win-min" class="win" type="button">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" /></svg>
+        </button>
+        <button id="win-max" class="win" type="button">
+          <svg class="win__max" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.5" y="2.5" width="7" height="7" /></svg>
+          <svg class="win__restore" viewBox="0 0 12 12" aria-hidden="true">
+            <rect x="3.5" y="1.5" width="6" height="6" />
+            <path d="M2 4.5V10h5.5" />
+          </svg>
+        </button>
+        <button id="win-close" class="win win--close" type="button">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" /></svg>
+        </button>
       </div>
+    </header>
+    <!-- 菜单打开时主进程把本视图拉高，下面这块透明区域用来承接下拉和点击关闭。 -->
+    <div id="popup" class="popup" hidden>
+      <button id="popup-backdrop" class="popup__backdrop" type="button" tabindex="-1" aria-label="关闭菜单"></button>
+      <div id="popup-panel" class="popup__panel" role="menu"></div>
     </div>
     <script src="./renderer.js"></script>
   </body>

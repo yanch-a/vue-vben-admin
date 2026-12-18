@@ -18,6 +18,14 @@ contextBridge.exposeInMainWorld(
     setAuthenticated: (authenticated) =>
       ipcRenderer.invoke('lemon-server:set-authenticated', authenticated),
     setLocale: (locale) => ipcRenderer.invoke('lemon-i18n:set-locale', locale),
+    /** 把当前页面算出的主题色交给顶栏。只有正在看的服务端会生效。 */
+    setShellTheme: (theme) => ipcRenderer.send('lemon-shell:set-theme', theme),
+    /** 切到这个服务端时，主进程会来要一次当前主题。 */
+    onRequestShellTheme: (listener) => {
+      const handler = () => listener();
+      ipcRenderer.on('lemon-shell:request-theme', handler);
+      return () => ipcRenderer.removeListener('lemon-shell:request-theme', handler);
+    },
     /** 订阅原生菜单「导出临时查询记录」 */
     onExportTemporarySession: (listener) => {
       const handler = () => listener();
