@@ -145,6 +145,7 @@
   "表格 table": "Table",
   "表格：直接展示 SQL 全部列，无需配置 X/Y 映射（仍需任意占位 Y 字段以通过校验时可填第一列）。": "Table: shows all SQL columns; X/Y mapping not required (placeholder Y may be needed for validation).",
   "表格编辑": "Table editing",
+  "表格编辑说明": "Table editing help",
   "表关联": "Join",
   "表和字段": "Tables and fields",
   "表级权限（用户与所属部门权限合并）": "Table-level permissions (user and department grants combined)",
@@ -284,6 +285,7 @@
   "此": "this",
   "此步骤请在左侧或 JSON 中处理": "Handle this step in the left panel or JSON",
   "在对象树中定位当前表": "Locate the current table in the object tree",
+  "在对象树中定位": "Locate in the object tree",
   "此节点需要迁移为 SQL 查询或结果写入，请在 JSON 中检查原配置；执行器会明确提示未支持步骤。": "This node must be migrated to SQL query or result write. Check the original config in JSON; the executor will clearly flag unsupported steps.",
   "次": "times",
   "次数": "Usage count",
@@ -2868,5 +2870,6 @@
   "已粘贴": "Pasted",
   "行到新增区域，请检查后点保存": "row(s) into the new-row area. Review them, then click Save.",
   "在表格底部添加一行，填写或按 Ctrl+V 粘贴 Excel 数据后保存": "Add a row at the bottom of the table. Fill it in or press Ctrl+V to paste Excel data, then save.",
-  "单击单元格编辑，改过的行会整行标黄。主键也可以改，保存时按修改前的原值定位。NULL 显示为 NULL，空着保存仍是 NULL。底部新增行左侧有绿线，只保存填写过的字段。添加行后，光标不在输入框时按 Ctrl+V，可将 Excel 复制的多行数据按列顺序填入新增行，不会覆盖已有数据行；检查后点保存才会写入数据库。右键可删除：未保存的新行只从表格去掉，已有行立即删除，其它未保存修改会保留。": "Click a cell to edit; changed rows are highlighted in yellow. Primary keys can be edited too and are matched by their original values when saving. NULL is shown as NULL and an empty cell stays NULL. New rows at the bottom have a green bar on the left; only filled-in fields are saved. After you add a row, press Ctrl+V while the cursor is not in an input to paste rows copied from Excel into the new-row area, in column order, without overwriting existing data rows. Review them, then click Save to insert into the database. Right-click to delete: unsaved new rows are removed from the grid only; existing rows are deleted immediately, and other unsaved edits are kept."
+  "单击单元格编辑，改过的行会整行标黄。主键也可以改，保存时按修改前的原值定位。NULL 显示为 NULL，空着保存仍是 NULL。底部新增行左侧有绿线，只保存填写过的字段。添加行后，光标不在输入框时按 Ctrl+V，可将 Excel 复制的多行数据按列顺序填入新增行，不会覆盖已有数据行；检查后点保存才会写入数据库。右键可删除：未保存的新行只从表格去掉，已有行立即删除，其它未保存修改会保留。": "Click a cell to edit; changed rows are highlighted in yellow. Primary keys can be edited too and are matched by their original values when saving. NULL is shown as NULL and an empty cell stays NULL. New rows at the bottom have a green bar on the left; only filled-in fields are saved. After you add a row, press Ctrl+V while the cursor is not in an input to paste rows copied from Excel into the new-row area, in column order, without overwriting existing data rows. Review them, then click Save to insert into the database. Right-click to delete: unsaved new rows are removed from the grid only; existing rows are deleted immediately, and other unsaved edits are kept.",
+  "联表只能按各表主键 UPDATE。改某表字段时，SELECT 必须带上该表主键；两表都有 id 时请写成 别名.id 或 id AS user_id。": "Joins can only UPDATE by each table's primary key. To edit a table's fields, the SELECT must include that table's primary key; if both tables have id, write alias.id or id AS user_id."
 }

@@ -342,6 +342,17 @@ const isJoinQuery = computed(() => {
   return parseQueryTables(sql).length > 1;
 });
 
+/**
+ * 表格编辑操作说明。
+ * 原先铺在结果表下方，现改到「表格编辑」旁的 i 图标上悬停展示，避免占掉表格高度。
+ * 联表和单表的保存规则不同，提示文案也分开。
+ */
+const sheetEditHint = computed(() =>
+  isJoinQuery.value
+    ? '联表只能按各表主键 UPDATE。改某表字段时，SELECT 必须带上该表主键；两表都有 id 时请写成 别名.id 或 id AS user_id。'
+    : '单击单元格编辑，改过的行会整行标黄。主键也可以改，保存时按修改前的原值定位。NULL 显示为 NULL，空着保存仍是 NULL。底部新增行左侧有绿线，只保存填写过的字段。添加行后，光标不在输入框时按 Ctrl+V，可将 Excel 复制的多行数据按列顺序填入新增行，不会覆盖已有数据行；检查后点保存才会写入数据库。右键可删除：未保存的新行只从表格去掉，已有行立即删除，其它未保存修改会保留。',
+);
+
 const tableHintText = computed(() => {
   const metas = props.tableMetas || [];
   if (metas.length > 1) {
@@ -1773,7 +1784,7 @@ async function enterEditForInsert(): Promise<boolean> {
 /**
  * 滚到新行。startEdit 为 true 时直接打开第一列。
  * 添加行默认不打开输入框，方便马上 Ctrl+V 粘贴 Excel；单击单元格仍可直接填写。
- * 连等两次 nextTick，是为了赶在虚拟表「换结果回顶」之后再定位。
+ * 连等两次 nextTick，等虚拟表完成行副本切换后再定位到新行。
  */
 async function focusAppendedRow(index: number, startEdit: boolean) {
   const row = editRows.value[index] || null;
@@ -2345,6 +2356,23 @@ defineExpose({ confirmLeaveSheet, isSaving: () => sheetSaving.value, hasPendingE
             >
               {{ $tr('退出编辑') }}
             </ElButton>
+            <!-- 编辑中「表格编辑」按钮会换成退出，说明图标仍放在这组操作旁边 -->
+            <ElTooltip
+              v-if="activeTab === 'result'"
+              placement="bottom"
+              :show-after="200"
+              popper-class="sheet-edit-hint-popper"
+            >
+              <template #content>
+                <div class="sheet-edit-hint-popper-body">{{ $tr(sheetEditHint) }}</div>
+              </template>
+              <span
+                class="sheet-edit-hint-icon"
+                tabindex="0"
+                role="img"
+                :aria-label="$tr('表格编辑说明')"
+              >i</span>
+            </ElTooltip>
           </template>
           <template v-else>
             <ElButton
@@ -2356,14 +2384,33 @@ defineExpose({ confirmLeaveSheet, isSaving: () => sheetSaving.value, hasPendingE
             >
               {{ $tr('改变表') }}
             </ElButton>
-            <ElButton
-              link
-              type="primary"
-              :disabled="!canEnterSheet"
-              @click="onEnterSheet"
-            >
-              {{ $tr('表格编辑') }}
-            </ElButton>
+            <span class="sheet-edit-entry">
+              <ElButton
+                link
+                type="primary"
+                :disabled="!canEnterSheet"
+                @click="onEnterSheet"
+              >
+                {{ $tr('表格编辑') }}
+              </ElButton>
+              <!-- 表格编辑说明紧挨入口按钮，鼠标移上 i 即可查看原先铺在表下的提示 -->
+              <ElTooltip
+                v-if="activeTab === 'result'"
+                placement="bottom"
+                :show-after="200"
+                popper-class="sheet-edit-hint-popper"
+              >
+                <template #content>
+                  <div class="sheet-edit-hint-popper-body">{{ $tr(sheetEditHint) }}</div>
+                </template>
+                <span
+                  class="sheet-edit-hint-icon"
+                  tabindex="0"
+                  role="img"
+                  :aria-label="$tr('表格编辑说明')"
+                >i</span>
+              </ElTooltip>
+            </span>
             <ElButton
               link
               type="primary"
@@ -2417,14 +2464,6 @@ defineExpose({ confirmLeaveSheet, isSaving: () => sheetSaving.value, hasPendingE
       v-loading="(executing || sheetSaving) && activeTab !== 'plan'"
       class="result-body"
     >
-      <p v-if="activeTab === 'result' && editMode" class="sheet-hint">
-        <template v-if="isJoinQuery">
-          {{ $tr('联表只能按各表主键 UPDATE。改某表字段时，SELECT 必须带上该表主键；两表都有 id 时请写成 别名.id 或 id AS user_id。') }}
-        </template>
-        <template v-else>
-          {{ $tr('单击单元格编辑，改过的行会整行标黄。主键也可以改，保存时按修改前的原值定位。NULL 显示为 NULL，空着保存仍是 NULL。底部新增行左侧有绿线，只保存填写过的字段。添加行后，光标不在输入框时按 Ctrl+V，可将 Excel 复制的多行数据按列顺序填入新增行，不会覆盖已有数据行；检查后点保存才会写入数据库。右键可删除：未保存的新行只从表格去掉，已有行立即删除，其它未保存修改会保留。') }}
-        </template>
-      </p>
       <!-- Ctrl+F 查找条（结果区聚焦时可用） -->
       <div v-if="activeTab === 'result' && findVisible" class="find-bar">
         <input
@@ -2493,6 +2532,8 @@ defineExpose({ confirmLeaveSheet, isSaving: () => sheetSaving.value, hasPendingE
                 :columns="gridView.columns"
                 :source-indexes="gridView.sourceIndexes"
                 :measure-rows="displayRows"
+                :persist-key="result"
+                :persist-slot="focusedSet"
                 grid-tools
                 :show-filter-tools="showResultFilterTools"
                 :sort="gridSort"
@@ -2526,6 +2567,8 @@ defineExpose({ confirmLeaveSheet, isSaving: () => sheetSaving.value, hasPendingE
                 v-else
                 :rows="set.rows"
                 :columns="set.columns"
+                :persist-key="result"
+                :persist-slot="index"
                 :empty-text="$tr('查询成功，无数据')"
                 :format-cell="displayCell"
                 :is-null-cell="isNullCell"
@@ -2543,6 +2586,8 @@ defineExpose({ confirmLeaveSheet, isSaving: () => sheetSaving.value, hasPendingE
             :columns="gridView.columns"
             :source-indexes="gridView.sourceIndexes"
             :measure-rows="displayRows"
+            :persist-key="result"
+            :persist-slot="0"
             grid-tools
             :show-filter-tools="showResultFilterTools"
             :sort="gridSort"
@@ -2790,6 +2835,35 @@ defineExpose({ confirmLeaveSheet, isSaving: () => sheetSaving.value, hasPendingE
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 表格编辑按钮和说明图标收成一组，避免被工具栏 12px 间距拉开 */
+.sheet-edit-entry {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+.sheet-edit-hint-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--el-text-color-secondary);
+  border-radius: 50%;
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  font-style: italic;
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
+  user-select: none;
+}
+.sheet-edit-hint-icon:hover,
+.sheet-edit-hint-icon:focus-visible {
+  color: var(--el-color-primary);
+  border-color: var(--el-color-primary);
+  outline: none;
+}
 .pk-hint {
   margin: 0 0 12px;
   font-size: 12px;
@@ -2813,14 +2887,6 @@ defineExpose({ confirmLeaveSheet, isSaving: () => sheetSaving.value, hasPendingE
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-}
-.sheet-hint {
-  flex: none;
-  margin: 0;
-  padding: 4px 10px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-  border-bottom: 1px solid var(--el-border-color-lighter);
 }
 .table-fill {
   display: flex;
@@ -3006,5 +3072,16 @@ defineExpose({ confirmLeaveSheet, isSaving: () => sheetSaving.value, hasPendingE
   height: 1px;
   margin: 4px 0;
   background: var(--el-border-color-lighter);
+}
+</style>
+
+<style>
+/* 说明气泡挂到 body，宽度放开以便完整显示原先铺在表下的长提示 */
+.sheet-edit-hint-popper {
+  max-width: 420px;
+}
+.sheet-edit-hint-popper-body {
+  line-height: 1.5;
+  white-space: normal;
 }
 </style>

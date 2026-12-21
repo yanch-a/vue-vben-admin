@@ -1530,8 +1530,8 @@ export function resolveEditorTableAction(input: {
 }
 
 /**
- * 这些词出现在选区或光标上时，不能当成表名。
- * 真正的表如果就叫 select，仍然会先按 FROM/JOIN 里的表匹配，不会被这里丢掉。
+ * 这些词出现在选区上时，不能直接当成对象名。
+ * 真正的表如果就叫 order，仍然会先按 FROM/JOIN 里的表或别名匹配，不会被这里丢掉。
  */
 const LOCATE_SKIP_WORDS = new Set([
   'select', 'from', 'where', 'and', 'or', 'insert', 'update', 'delete',
@@ -1541,14 +1541,10 @@ const LOCATE_SKIP_WORDS = new Set([
   'not', 'null', 'in', 'is', 'like', 'between', 'distinct', 'with', 'table',
 ]);
 
-function sameSqlIdent(left?: string, right?: string): boolean {
-  return !!left && !!right && left.toLowerCase() === right.toLowerCase();
-}
-
 /**
- * 定位按钮要去左侧对象树找的表。
- * 光标或选区落在某张表（含别名、schema.table）上时用这张表；
- * 当前语句只有一张表时，即使光标在字段上，也直接定位这张表。
+ * 定位按钮只认用户明确选中的名称。
+ * 双击表、视图、函数名，或拖选 schema.table 时，解析出要去左侧树查找的对象。
+ * 选中别名时按当前语句的 FROM/JOIN 还原真名；没选中时返回 null，交给页签状态决定。
  */
 export function resolveLocateTableTarget(input: {
   fullSql: string;
@@ -1559,54 +1555,104 @@ export function resolveLocateTableTarget(input: {
   instanceName?: string;
   tabSchema?: string;
 }): EditorTableActionTarget | null {
+  if (!input.explicitSelection) return null;
   const fullSql = input.fullSql || '';
   const stmt = locateStatementAt(fullSql, input.offset);
   const text = stmt ? fullSql.slice(stmt.start, Math.max(stmt.end, input.offset)) : fullSql;
-  let refs = parseTableRefsFromStatement(text);
-  if (!refs.length) {
-    const primary = parsePrimaryTableFromStatement(text);
-    if (primary.table) {
-      refs = [{ schema: primary.schema, table: primary.table, alias: primary.table }];
-    }
-  }
-
   const trimmed = String(input.rawToken || '').trim();
-  // 选中整段 SQL 时，第一个词通常是 SELECT，不能拿它当表名。
-  const identifierToken = input.explicitSelection && /\s/.test(trimmed) ? '' : trimmed;
-  const parsed = identifierToken
-    ? resolveTableTargetFromEditor(text, identifierToken)
-    : null;
-  const tokenBare = identifierToken.split('.').pop()?.replace(/^[`"\[]|[`"\]]$/g, '') || '';
-
-  let chosen: { schema?: string; table: string } | null = null;
-  if (parsed?.table) {
-    const match = refs.find((ref) =>
-      sameSqlIdent(ref.alias, tokenBare)
-      || sameSqlIdent(ref.table, parsed.table)
-      || sameSqlIdent(ref.table, tokenBare),
-    );
-    if (match) {
-      chosen = { schema: match.schema || parsed.schema, table: match.table };
-    } else if (parsed.schema) {
-      chosen = parsed;
-    } else if (
-      input.explicitSelection
-      && !LOCATE_SKIP_WORDS.has(parsed.table.toLowerCase())
-    ) {
-      chosen = parsed;
-    }
+  // 选中整段 SQL 时，第一个词通常是 SELECT，不能拿它当对象名。
+  if (!trimmed || (/\s/.test(trimmed) && !/[.`"[\]]/.test(trimmed))) return null;
+  const parsed = resolveTableTargetFromEditor(text, trimmed);
+  if (!parsed?.table) return null;
+  const tokenBare = trimmed.split('.').pop()?.replace(/^[`"\[]|[`"\]]$/g, '') || '';
+  const refs = parseTableRefsFromStatement(text);
+  const matchedInSql = refs.some((ref) =>
+    ref.alias.toLowerCase() === tokenBare.toLowerCase()
+    || ref.table.toLowerCase() === parsed.table.toLowerCase()
+    || ref.table.toLowerCase() === tokenBare.toLowerCase(),
+  );
+  // 关键字只有在当前语句里确实是表/别名时才定位，避免选中 SELECT 误跳。
+  if (!matchedInSql && !parsed.schema && LOCATE_SKIP_WORDS.has(parsed.table.toLowerCase())) {
+    return null;
   }
-  if (!chosen && refs.length === 1 && refs[0]?.table) {
-    chosen = { schema: refs[0].schema, table: refs[0].table };
-  }
-  if (!chosen?.table) return null;
   return resolveEditorTableAction({
     dbType: input.dbType,
     instanceName: input.instanceName,
     tabSchema: input.tabSchema,
-    schema: chosen.schema,
-    table: chosen.table,
+    schema: parsed.schema,
+    table: parsed.table,
   });
+}
+
+/** 定位按钮最终要在左侧树展开的目标。 */
+export type LocateButtonAction =
+  | {
+      kind: 'object';
+      instanceName: string;
+      schemaName?: string;
+      objectName: string;
+    }
+  | {
+      kind: 'query';
+      instanceName: string;
+      schemaName?: string;
+      savedQueryId: number | string;
+    }
+  | {
+      kind: 'table';
+      instanceName: string;
+      schemaName?: string;
+      tableName: string;
+    };
+
+/**
+ * 工具栏定位按钮的完整规则：
+ * 1. 选中了表/视图/函数名 → 定位该对象
+ * 2. 没选中且当前编辑器已保存 → 定位 Queries 里的这条查询
+ * 3. 没选中、未保存，但是打开表产生的页签 → 定位那张表
+ * 4. 其它情况不处理
+ */
+export function resolveLocateButtonAction(input: {
+  fullSql: string;
+  offset: number;
+  rawToken?: string;
+  explicitSelection?: boolean;
+  dbType?: null | string;
+  instanceName?: string;
+  tabSchema?: string;
+  savedQueryId?: number | string;
+  openedTableName?: string;
+  openedSchemaName?: string;
+}): LocateButtonAction | null {
+  const selected = resolveLocateTableTarget(input);
+  if (selected?.tableName) {
+    return {
+      kind: 'object',
+      instanceName: selected.instanceName,
+      schemaName: selected.schemaName,
+      objectName: selected.tableName,
+    };
+  }
+  const instanceName = String(input.instanceName || '').trim();
+  if (input.savedQueryId != null && input.savedQueryId !== '') {
+    if (!instanceName) return null;
+    return {
+      kind: 'query',
+      instanceName,
+      schemaName: input.tabSchema,
+      savedQueryId: input.savedQueryId,
+    };
+  }
+  const openedTableName = String(input.openedTableName || '').trim();
+  if (openedTableName && instanceName) {
+    return {
+      kind: 'table',
+      instanceName,
+      schemaName: input.openedSchemaName || input.tabSchema,
+      tableName: openedTableName,
+    };
+  }
+  return null;
 }
 
 /**

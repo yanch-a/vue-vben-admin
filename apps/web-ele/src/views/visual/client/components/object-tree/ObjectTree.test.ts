@@ -184,6 +184,30 @@ describe('对象树按范围刷新', () => {
     expect(host.textContent).toContain('Tables');
   });
 
+  it('定位视图时展开 Views 并高亮该视图', async () => {
+    api.getViews.mockResolvedValue({
+      data: [{ objectName: 'order_view', schemaName: '' }],
+    });
+    await mount();
+    await tree.value.locateTarget({ instanceName: 'app', objectName: 'order_view' });
+    await vi.waitFor(() =>
+      expect(host.querySelector('.is-locate-target')?.textContent).toContain('order_view'),
+    );
+    expect(host.textContent).toContain('Views');
+  });
+
+  it('定位函数时展开 Functions 并高亮该函数', async () => {
+    api.getFunctions.mockResolvedValue({
+      data: [{ objectName: 'calc_total', schemaName: '' }],
+    });
+    await mount();
+    await tree.value.locateTarget({ instanceName: 'app', objectName: 'calc_total' });
+    await vi.waitFor(() =>
+      expect(host.querySelector('.is-locate-target')?.textContent).toContain('calc_total'),
+    );
+    expect(host.textContent).toContain('Functions');
+  });
+
   it('定位表时只展开目标 schema，高亮对应表', async () => {
     await mount('postgresql');
     await tree.value.locateTarget({

@@ -1385,6 +1385,9 @@ async function openTableInNewEditor(payload: {
     ElMessage.warning(`同一连接最多 ${MAX_TABS} 个查询编辑器`);
     return;
   }
+  // 未保存时点定位，要回到左侧这张表，不能靠当前 SQL 猜。
+  tab.openedTableName = payload.tableName;
+  tab.openedSchemaName = payload.schemaName;
   await nextTick();
   // 仅「打开表」给默认 1:5，之后用户拖拽高度不再被普通查询覆盖
   applyEditorResultRatio(1, 5);
@@ -2964,24 +2967,46 @@ function onFormatSql() {
 
 /**
  * 在左侧对象树定位当前编辑器。
- * 能从选区、光标或当前语句识别出表时，展开到这张表；
- * 没有表时，已保存查询高亮 Queries，未保存则高亮数据库实例。
+ * 选中表/视图/函数名时定位该对象；没选中时，已保存查询定位 Queries，
+ * 打开表页签定位那张表，其它情况不处理。
  */
 function locateCurrentInTree() {
   const tab = activeTab.value;
   if (!tab) return;
-  const table = sqlEditorRef.value?.resolveLocateTable?.() ?? null;
-  const instanceName = (table?.instanceName || tab.instanceName || '').trim();
-  if (!instanceName) {
-    ElMessage.warning('请先选择当前库/模式');
+  const selected = sqlEditorRef.value?.resolveLocateTable?.() ?? null;
+  if (selected?.tableName) {
+    void objectTreeRef.value?.locateTarget?.({
+      instanceName: selected.instanceName,
+      schemaName: selected.schemaName,
+      objectName: selected.tableName,
+    });
     return;
   }
-  objectTreeRef.value?.locateTarget?.({
-    instanceName,
-    schemaName: table ? table.schemaName : tab.schemaName,
-    savedQueryId: table ? undefined : tab.savedQueryId,
-    tableName: table?.tableName,
-  });
+  const instanceName = (tab.instanceName || '').trim();
+  if (tab.savedQueryId != null && tab.savedQueryId !== '') {
+    if (!instanceName) {
+      ElMessage.warning('请先选择当前库/模式');
+      return;
+    }
+    void objectTreeRef.value?.locateTarget?.({
+      instanceName,
+      schemaName: tab.schemaName,
+      savedQueryId: tab.savedQueryId,
+    });
+    return;
+  }
+  const openedTableName = (tab.openedTableName || '').trim();
+  if (openedTableName) {
+    if (!instanceName) {
+      ElMessage.warning('请先选择当前库/模式');
+      return;
+    }
+    void objectTreeRef.value?.locateTarget?.({
+      instanceName,
+      schemaName: tab.openedSchemaName || tab.schemaName,
+      tableName: openedTableName,
+    });
+  }
 }
 
 /**
@@ -4269,8 +4294,9 @@ onBeforeUnmount(() => {
             <ElButton
               size="small"
               :icon="Aim"
-              :title="$tr('在对象树中定位当前表')"
+              :title="$tr('在对象树中定位')"
               :disabled="!activeTab"
+              @mousedown.prevent
               @click="locateCurrentInTree"
             />
             <ChangeWindowBadge :connection="activeConnection" />

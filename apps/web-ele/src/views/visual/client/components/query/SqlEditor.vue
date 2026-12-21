@@ -1106,19 +1106,20 @@ function emitAlterTable() {
 }
 
 /**
- * 供工具栏「定位」使用：返回当前应在左侧对象树展开的表。
- * 没有可定位的表时返回 null，父级再退回已保存查询或数据库实例。
+ * 供工具栏「定位」使用：只解析用户明确选中的表/视图/函数名。
+ * 没选中时返回 null，父级再按已保存查询或打开表页签决定。
  */
 function resolveLocateTable() {
   if (!editor) return null;
   const model = editor.getModel();
   if (!model) return null;
+  if (!hasUserSelection()) return null;
   const pos = editor.getPosition();
   return resolveLocateTableTarget({
     fullSql: model.getValue(),
     offset: pos ? model.getOffsetAt(pos) : 0,
-    rawToken: readTableTokenAtCursor(),
-    explicitSelection: hasUserSelection(),
+    rawToken: getSelectedText(),
+    explicitSelection: true,
     dbType: props.dbType,
     instanceName: props.instanceName,
     tabSchema: props.schemaName,

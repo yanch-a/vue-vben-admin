@@ -91,6 +91,10 @@ export interface QueryTab {
    * 关闭时不提示未保存；用户另存为查询后会清除该标记。
    */
   ephemeral?: boolean;
+  /** 打开表（F11 / 双击 / 右键）时记下的表名，未保存时定位按钮用它回到左侧树。 */
+  openedTableName?: string;
+  /** 打开表时的 schema/owner；MySQL 族通常为空。 */
+  openedSchemaName?: string;
 }
 
 /** 可序列化的编辑器 Tab（不含 rows / executing） */
@@ -106,6 +110,8 @@ export interface PersistedQueryTab {
   savedQueryId?: number | string;
   savedSqlBaseline?: string;
   ephemeral?: boolean;
+  openedTableName?: string;
+  openedSchemaName?: string;
 }
 
 /**
@@ -255,6 +261,8 @@ export function replaceConnectionTabs(
         savedQueryId,
         savedSqlBaseline,
         ephemeral: t.ephemeral || undefined,
+        openedTableName: t.openedTableName,
+        openedSchemaName: t.openedSchemaName,
       };
     })
     .filter((t) => !!t.id);

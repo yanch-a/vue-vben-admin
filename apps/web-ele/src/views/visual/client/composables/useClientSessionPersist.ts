@@ -218,6 +218,14 @@ function sanitizeTab(t: QueryTab | PersistedQueryTab): PersistedQueryTab | null 
           : (t as any).savedSqlBaseline
         : undefined,
     ephemeral: (t as any).ephemeral ? true : undefined,
+    openedTableName:
+      (t as any).openedTableName != null
+        ? String((t as any).openedTableName).slice(0, 200)
+        : undefined,
+    openedSchemaName:
+      (t as any).openedSchemaName != null
+        ? String((t as any).openedSchemaName).slice(0, 200)
+        : undefined,
   };
 }
 

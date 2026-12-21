@@ -910,20 +910,64 @@ function waitExpand(node: any): Promise<void> {
 /** 表节点是否就是要定位的那张表。schema 不一致时不把同名表认成目标。 */
 function tableDataMatches(data: any, tableName: string, schemaName?: string): boolean {
   if (!data || (data.nodeType && data.nodeType !== 'table')) return false;
-  const want = tableName.trim().toLowerCase();
+  return objectNameMatches(
+    data.rawTableName,
+    data.qualifiedName || data.name,
+    data.schemaName,
+    tableName,
+    schemaName,
+  );
+}
+
+/** 视图、函数节点是否就是要定位的那个对象。 */
+function programDataMatches(
+  data: any,
+  objectKind: string,
+  objectName: string,
+  schemaName?: string,
+): boolean {
+  if (!data || data.nodeType !== objectKind) return false;
+  return objectNameMatches(
+    data.rawObjectName,
+    data.name,
+    data.schemaName,
+    objectName,
+    schemaName,
+  );
+}
+
+/** 按裸名、限定名和 schema 判断树节点是不是定位目标。 */
+function objectNameMatches(
+  rawName: unknown,
+  qualifiedName: unknown,
+  nodeSchemaName: unknown,
+  objectName: string,
+  schemaName?: string,
+): boolean {
+  const want = objectName.trim().toLowerCase();
   if (!want) return false;
   const dot = want.lastIndexOf('.');
   const bare = dot >= 0 ? want.slice(dot + 1) : want;
   const schemaInName = dot >= 0 ? want.slice(0, dot) : '';
   const schema = (schemaName || schemaInName).trim().toLowerCase();
-  const raw = String(data.rawTableName || '').trim().toLowerCase();
-  const qualified = String(data.qualifiedName || data.name || '').trim().toLowerCase();
-  const nodeSchema = String(data.schemaName || '').trim().toLowerCase();
+  const raw = String(rawName || '').trim().toLowerCase();
+  const qualified = String(qualifiedName || '').trim().toLowerCase();
+  const nodeSchema = String(nodeSchemaName || '').trim().toLowerCase();
   const qualifiedHit = qualified === want || (!!schema && qualified === `${schema}.${bare}`);
   const bareHit = raw === bare || raw === want || qualified === bare;
   if (!qualifiedHit && !bareHit) return false;
   if (schema && nodeSchema && schema !== nodeSchema && !qualifiedHit) return false;
   return true;
+}
+
+function folderObjectMatches(
+  data: any,
+  objectKind: string,
+  objectName: string,
+  schemaName?: string,
+): boolean {
+  if (objectKind === 'tables') return tableDataMatches(data, objectName, schemaName);
+  return programDataMatches(data, objectKind, objectName, schemaName);
 }
 
 /** 把定位路径上的节点显示出来，避免当前检索把目标表滤掉后看不到高亮。 */
@@ -933,6 +977,49 @@ function revealLocatePath(node: any) {
     current.visible = true;
     current = current.parent;
   }
+}
+
+/** 切换连接后树会重建。实例还在加载时先等完成，避免立刻定位误报找不到。 */
+async function waitForTreeReady() {
+  const started = Date.now();
+  while (loading.value && Date.now() - started < 15_000) {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  if (!treeData.value.length) {
+    await loadInstances(false);
+    await nextTick();
+  }
+}
+
+/**
+ * 在指定分类目录里展开并找到对象。
+ * 缓存列表里没有时再拉一次，避免刚建的对象定位失败。
+ */
+async function locateFolderObject(
+  instanceName: string,
+  objectKind: string,
+  objectName: string,
+  schemaName?: string,
+) {
+  const tree = treeRef.value;
+  const folderKey = hasSchemaLayer.value && schemaName
+    ? `${objectKind}-${instanceName}-${schemaName}`
+    : `${objectKind}-${instanceName}`;
+  let folder = findTreeNode(tree, folderKey);
+  if (!folder) return null;
+  await waitExpand(folder);
+  let found = (folder.childNodes || []).find((child: any) =>
+    folderObjectMatches(child.data, objectKind, objectName, schemaName),
+  );
+  if (!found) {
+    await reloadFolder(objectKind, instanceName, false, schemaName);
+    folder = findTreeNode(treeRef.value, folderKey);
+    if (folder) await waitExpand(folder);
+    found = (folder?.childNodes || []).find((child: any) =>
+      folderObjectMatches(child.data, objectKind, objectName, schemaName),
+    );
+  }
+  return found || null;
 }
 
 /**
@@ -946,59 +1033,84 @@ async function locateTableNode(
   tableName: string,
   schemaName?: string,
 ) {
+  return locateObjectNode(insNode, instanceName, tableName, schemaName, ['tables']);
+}
+
+/**
+ * 在对象树里找表、视图或函数。
+ * 选中名称时按 Tables → Views → Functions 查找；打开表页签只查 Tables。
+ */
+async function locateObjectNode(
+  insNode: any,
+  instanceName: string,
+  objectName: string,
+  schemaName?: string,
+  kinds: string[] = ['tables', 'views', 'functions'],
+) {
   const tree = treeRef.value;
+  const enabledKinds = kinds.filter((kind) => {
+    if (kind === 'tables') return true;
+    if (kind === 'views') return capabilities.value.views;
+    if (kind === 'functions') return capabilities.value.functions;
+    return false;
+  });
   if (hasSchemaLayer.value) {
-    const collect = (hint?: string) => (insNode.childNodes || [])
-      .map((schemaNode: any) => {
-        const tables = schemaNode.data?.objectNodes?.tables || [];
-        const hit = tables.find((table: any) => tableDataMatches(table, tableName, hint));
-        return hit ? { schemaNode, hit } : null;
-      })
-      .filter(Boolean);
-    // 先按 SQL 里的 schema 找；那里没有时再在其它 schema 里找同名表。
+    const collect = (hint?: string) => {
+      const hits: Array<{ schemaNode: any; kind: string; hit: any }> = [];
+      for (const schemaNode of insNode.childNodes || []) {
+        for (const kind of enabledKinds) {
+          const list = schemaNode.data?.objectNodes?.[kind] || [];
+          const hit = list.find((item: any) => folderObjectMatches(item, kind, objectName, hint));
+          if (hit) hits.push({ schemaNode, kind, hit });
+        }
+      }
+      return hits;
+    };
+    // 先按 SQL 里的 schema 找；那里没有时再在其它 schema 里找同名对象。
     const hinted = (schemaName || '').trim().toLowerCase();
     const matches = collect(schemaName);
     const chosen = (hinted
-      ? matches.find((item: any) => String(item.schemaNode.data?.schemaName || '').toLowerCase() === hinted)
+      ? matches.find((item) => String(item.schemaNode.data?.schemaName || '').toLowerCase() === hinted)
       : null) || matches[0] || collect('')[0];
     if (!chosen) return null;
     await waitExpand(chosen.schemaNode);
     const folder = findTreeNode(
       tree,
-      `tables-${instanceName}-${chosen.schemaNode.data.schemaName}`,
+      `${chosen.kind}-${instanceName}-${chosen.schemaNode.data.schemaName}`,
     );
     if (!folder) return null;
     await waitExpand(folder);
     return findTreeNode(tree, chosen.hit.id)
-      || (folder.childNodes || []).find((child: any) => tableDataMatches(child.data, tableName, chosen.schemaNode.data.schemaName))
+      || (folder.childNodes || []).find((child: any) =>
+        folderObjectMatches(
+          child.data,
+          chosen.kind,
+          objectName,
+          chosen.schemaNode.data.schemaName,
+        ),
+      )
       || null;
   }
 
-  const folderKey = `tables-${instanceName}`;
-  let folder = findTreeNode(tree, folderKey);
-  if (!folder) return null;
-  await waitExpand(folder);
-  let found = (folder.childNodes || []).find((child: any) => tableDataMatches(child.data, tableName, schemaName));
-  if (!found) {
-    await reloadFolder('tables', instanceName, false);
-    folder = findTreeNode(treeRef.value, folderKey);
-    if (folder) await waitExpand(folder);
-    found = (folder?.childNodes || []).find((child: any) => tableDataMatches(child.data, tableName, schemaName));
+  for (const kind of enabledKinds) {
+    const found = await locateFolderObject(instanceName, kind, objectName, schemaName);
+    if (found) return found;
   }
-  return found || null;
+  return null;
 }
 
 /**
  * 在对象树中定位：
+ * - 有 objectName：展开实例 →（Schema）→ Tables/Views/Functions，高亮该对象
  * - 有 tableName：展开实例 →（Schema）→ Tables，高亮这张表
  * - 有 savedQueryId：展开实例 → Queries，高亮对应已保存查询
- * - 都没有：高亮当前数据库实例节点
  */
 async function locateTarget(opts: {
   instanceName?: string;
   schemaName?: string;
   savedQueryId?: number | string;
   tableName?: string;
+  objectName?: string;
 }) {
   const tree = treeRef.value;
   const instanceName = (opts.instanceName || '').trim();
@@ -1007,10 +1119,7 @@ async function locateTarget(opts: {
     ElMessage.warning('当前编辑器未选择数据库实例');
     return;
   }
-  if (!treeData.value.length) {
-    await loadInstances(false);
-    await nextTick();
-  }
+  await waitForTreeReady();
   const hasQuery = opts.savedQueryId != null && opts.savedQueryId !== '';
   // 定位已保存查询前先刷新 Queries，并把新列表写回会话缓存
   if (hasQuery) {
@@ -1025,29 +1134,36 @@ async function locateTarget(opts: {
 
   await waitExpand(insNode);
 
+  const objectName = (opts.objectName || '').trim();
   const tableName = (opts.tableName || '').trim();
-  if (tableName) {
-    const tableNode = await locateTableNode(
-      insNode,
-      instanceName,
-      tableName,
-      (opts.schemaName || '').trim(),
-    );
-    if (!tableNode?.data?.id) {
-      ElMessage.warning(`左侧未找到表：${tableName}`);
+  if (objectName || tableName) {
+    const targetName = objectName || tableName;
+    const targetNode = objectName
+      ? await locateObjectNode(
+        insNode,
+        instanceName,
+        objectName,
+        (opts.schemaName || '').trim(),
+      )
+      : await locateTableNode(
+        insNode,
+        instanceName,
+        tableName,
+        (opts.schemaName || '').trim(),
+      );
+    if (!targetNode?.data?.id) {
+      ElMessage.warning(objectName ? `左侧未找到对象：${targetName}` : `左侧未找到表：${targetName}`);
       applyLocateHighlight(insKey);
       refilterTree();
       return;
     }
     refilterTree();
-    revealLocatePath(tableNode);
-    applyLocateHighlight(tableNode.data.id);
+    revealLocatePath(targetNode);
+    applyLocateHighlight(targetNode.data.id);
     return;
   }
 
   if (!hasQuery) {
-    applyLocateHighlight(insKey);
-    refilterTree();
     return;
   }
 

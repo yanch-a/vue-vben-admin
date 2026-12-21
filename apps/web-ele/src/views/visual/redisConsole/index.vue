@@ -243,6 +243,8 @@ async function loadKeys() {
 function onLeafKeyClick(item: KeyTreeNode, event: MouseEvent) {
   if (item.isFolder) return;
   event.stopPropagation();
+  // 叶子点击会截断冒泡，文档上的 click 监听收不到，必须在这里收起右键删除菜单。
+  closeContextMenu();
   selectKey(item);
 }
 
@@ -535,6 +537,16 @@ function openConnectionMenu(event: MouseEvent, item: any) {
 }
 
 function closeContextMenu() { contextMenu.visible = false; keyContextMenu.visible = false; }
+
+/**
+ * 点在菜单外时收起连接菜单和键删除菜单。
+ * 使用捕获阶段，避免树节点 click.stop 把冒泡截掉后菜单一直留着。
+ */
+function onDocumentClick(event: MouseEvent) {
+  const target = event.target;
+  if (target instanceof Element && target.closest('.connection-menu')) return;
+  closeContextMenu();
+}
 
 // ---------- 连接授权（与数据库连接的“权限分配”一致：按会员授权，所有者/管理员天然拥有全部权限） ----------
 type RedisGrantRow = {
@@ -884,14 +896,14 @@ onMounted(async () => {
   const savedSort = localStorage.getItem('lemon-redis-connection-sort');
   if (savedSort === 'nameAsc' || savedSort === 'nameDesc' || savedSort === 'manual') connectionSort.value = savedSort;
   if (window.innerWidth < 720) connectionPaneVisible.value = false;
-  document.addEventListener('click', closeContextMenu);
+  document.addEventListener('click', onDocumentClick, true);
   await loadConnections();
 });
 watch(connectionSort, (value) => localStorage.setItem('lemon-redis-connection-sort', value));
 
 onBeforeUnmount(() => {
   stopResize();
-  document.removeEventListener('click', closeContextMenu);
+  document.removeEventListener('click', onDocumentClick, true);
 });
 </script>
 
@@ -978,7 +990,7 @@ onBeforeUnmount(() => {
                 :data="keyTree"
                 node-key="id"
                 :expand-on-click-node="true"
-                @node-click="(data: KeyTreeNode) => selectKey(data)"
+                @node-click="(data: KeyTreeNode) => { closeContextMenu(); selectKey(data); }"
                 @node-contextmenu="openKeyMenu"
               >
                 <template #default="{ data: item }">

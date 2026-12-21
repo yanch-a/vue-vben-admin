@@ -387,4 +387,20 @@ describe('结果编辑交互修复',()=>{
     expect(document.querySelector('.vrt-td[title="z"]')).toBeNull();
     expect(document.querySelector('.vrt-td[title="old"]')).not.toBeNull();
   });
+  it('表格编辑说明改到按钮旁的 i 图标，不再占结果表下方', async () => {
+    await mount();
+    expect(document.querySelector('.sheet-hint')).toBeNull();
+    const icon = document.querySelector<HTMLElement>('.sheet-edit-entry .sheet-edit-hint-icon');
+    expect(icon).not.toBeNull();
+    expect(icon!.getAttribute('aria-label')).toBe('表格编辑说明');
+    expect(document.body.textContent).not.toContain('单击单元格编辑');
+    icon!.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await nextTick();
+    expect(document.body.textContent).toContain('单击单元格编辑，改过的行会整行标黄');
+    await click('表格编辑');
+    expect(document.querySelector('.sheet-hint')).toBeNull();
+    expect(document.querySelector('.sheet-edit-hint-icon')).not.toBeNull();
+    expect(document.body.textContent).toContain('退出编辑');
+  });
 });

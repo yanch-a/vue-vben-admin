@@ -18,6 +18,10 @@ import {
 
 import { plainTextFromResultSelection } from '../../utils/resultClipboard';
 import type { ResultColumnFilter, ResultSort } from '../../utils/resultGridView';
+import {
+  recallResultScroll,
+  rememberResultScroll,
+} from '../../utils/resultScrollMemory';
 
 defineOptions({ name: 'VirtualResultTable' });
 
@@ -80,6 +84,13 @@ const props = defineProps<{
   sort?: ResultSort | null;
   filters?: Record<string, ResultColumnFilter | undefined>;
   frozenColumns?: string[];
+  /**
+   * 用来记住滚动位置的结果对象。切查询页、进出编辑时对象不变，
+   * 重新执行得到新结果后换成新对象，滚动才回到左上角。
+   */
+  persistKey?: object | null;
+  /** 多结果堆叠时区分第几条；单结果固定为 0。 */
+  persistSlot?: number;
 }>();
 
 const emit = defineEmits<{
@@ -409,10 +420,58 @@ function isActiveCell(visual: number, col: string) {
   return props.activeCellKey === `${sourceIndex(visual)}\0${col}`;
 }
 
+/** 还原滚动时浏览器可能再抛一次 scroll，这时不能把记忆覆盖成中间值。 */
+let restoringScroll = false;
+
+function persistSlot() {
+  return props.persistSlot ?? 0;
+}
+
+function readScroll() {
+  const el = scrollRef.value;
+  return {
+    left: el?.scrollLeft ?? 0,
+    top: el?.scrollTop ?? 0,
+  };
+}
+
+/** 把当前位置写进这份结果的记忆，切走再回来时才能还原。 */
+function rememberCurrentScroll() {
+  const key = props.persistKey;
+  if (!key || restoringScroll) return;
+  rememberResultScroll(key, persistSlot(), readScroll());
+}
+
+function applyScroll(left: number, top: number) {
+  const el = scrollRef.value;
+  scrollTop.value = top;
+  if (!el) return;
+  el.scrollTop = top;
+  el.scrollLeft = left;
+  // 内容变矮或变窄时浏览器会夹紧，虚拟行窗口要跟真实位置走。
+  scrollTop.value = el.scrollTop;
+}
+
+/** 有记忆就回到上次位置，否则回到左上角。 */
+function restorePersistedScroll() {
+  restoringScroll = true;
+  const key = props.persistKey;
+  if (!key) {
+    resetResultScroll();
+  } else {
+    const saved = recallResultScroll(key, persistSlot());
+    applyScroll(saved?.left ?? 0, saved?.top ?? 0);
+  }
+  void nextTick(() => {
+    restoringScroll = false;
+  });
+}
+
 function onScroll() {
   const el = scrollRef.value;
   if (!el) return;
   scrollTop.value = el.scrollTop;
+  rememberCurrentScroll();
   const cell = props.editingCell;
   if (!cell) return;
   // editingCell.row 是源下标。筛选后要先换成可视位置，再和滚动窗口比较。
@@ -468,6 +527,7 @@ function scrollToRow(index: number, resetX = false) {
   scrollTop.value = top;
   if (resetX) el.scrollLeft = 0;
   currentIndex.value = i;
+  rememberCurrentScroll();
 }
 
 /** 接收 Vue 模板 ref 的完整联合类型，仅保留原生输入框实例。 */
@@ -543,9 +603,13 @@ onMounted(() => {
     });
     ro.observe(scrollRef.value);
   }
+  // 切走再回来时表格会重新挂上，挂载后立刻回到这份结果上次的位置。
+  restorePersistedScroll();
+  void nextTick(restorePersistedScroll);
 });
 
 onBeforeUnmount(() => {
+  rememberCurrentScroll();
   document.removeEventListener('copy', onDocumentCopy);
   onResizeEnd();
   ro?.disconnect();
@@ -594,10 +658,6 @@ watch(
   },
 );
 
-/**
- * 换了一份原始结果就回到左上角。
- * 筛选和排序只换可视行，不把横向滚动拽回第一列，否则正在输入的筛选框会滚出屏幕。
- */
 watch(
   () => !!props.gridTools && props.showFilterTools !== false,
   (tools, prev) => {
@@ -620,9 +680,32 @@ watch(
   },
 );
 
+/**
+ * 换了一份结果（或切到另一条分步结果）时，先记下旧位置，再回到这份结果上次浏览处。
+ * 同一份结果进出编辑、筛选、排序、冻结都不走这里。
+ */
+watch(
+  () => [props.persistKey, persistSlot()] as const,
+  (curr, prev) => {
+    if (prev?.[0]) {
+      rememberResultScroll(prev[0], prev[1], readScroll());
+    }
+    const key = curr[0];
+    const slot = curr[1];
+    const restore = () => {
+      if (props.persistKey !== key || persistSlot() !== slot) return;
+      restorePersistedScroll();
+    };
+    restore();
+    void nextTick(restore);
+  },
+);
+
 watch(
   () => [props.measureRows ?? props.rows, props.columns] as const,
   (curr, prev) => {
+    // 有结果身份时，行数组换成编辑副本、筛选或冻结都不算新查询。
+    if (props.persistKey) return;
     const prevRows = prev?.[0];
     const nextRows = curr[0];
     const sameCols = curr[1] === prev?.[1];
