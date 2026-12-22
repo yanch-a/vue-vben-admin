@@ -1,8 +1,8 @@
 <script lang="ts" setup>
 /**
  * License 状态 / 导入
- * - 试用期：仅提示剩余天数，不阻断
- * - 试用结束：强制导入 License
+ * - 试用期：团队功能可用，并提示剩余天数
+ * - 试用结束：回到个人版，不强制导入 License；团队功能需要团队版授权
  * @author yanch
  */
 import { computed, ref, watch } from 'vue';
@@ -35,6 +35,9 @@ const content = ref('');
 const allowed = computed(() => !!status.value?.allowed);
 const mode = computed(() => String(status.value?.mode || ''));
 const isTrial = computed(() => mode.value === 'TRIAL');
+const isCommunity = computed(
+  () => mode.value === 'COMMUNITY' || (allowed.value && mode.value === 'TAMPERED'),
+);
 const needLicense = computed(
   () => !allowed.value && (mode.value === 'EXPIRED' || mode.value === 'TAMPERED'),
 );
@@ -99,7 +102,7 @@ watch(visible, (v) => {
 <template>
   <ElDialog
     v-model="visible"
-    :title="needLicense ? '试用已结束，请导入 License' : '产品授权'"
+    :title="needLicense ? $tr('试用已结束，请导入 License') : $tr('产品授权')"
     width="560px"
     :close-on-click-modal="!force && !needLicense"
     :close-on-press-escape="!force && !needLicense"
@@ -113,7 +116,14 @@ watch(visible, (v) => {
         type="info"
         :closable="false"
         show-icon
-        :title="`试用中：剩余约 ${status?.trialRemainingDays ?? '-'} 天（无需 License，可直接使用）`"
+        :title="$tr('团队功能试用中，剩余约') + ` ${status?.trialRemainingDays ?? '-'} ` + $tr('天。试用结束后个人版仍然免费。')"
+      />
+      <ElAlert
+        v-else-if="isCommunity"
+        type="success"
+        :closable="false"
+        show-icon
+        :title="$tr('个人版免费：MySQL、SQL 编辑器、只读 MCP。')"
       />
       <ElAlert
         v-else-if="mode === 'LICENSED'"
@@ -143,6 +153,7 @@ watch(visible, (v) => {
         <ElButton link type="primary" @click="copyMachineId">{{ $tr('复制') }}</ElButton>
       </div>
       <p class="hint">
+        {{ $tr('个人版免费。团队版（连接授权、SQL 工单、SQL 审计、定时流水线）') }}。
         {{ $tr('试用期无需机器码。购买绑机授权时，把机器码发给厂商即可；也可申请不绑机 License。') }}
       </p>
 

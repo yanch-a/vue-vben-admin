@@ -344,9 +344,13 @@ export function saveEtlWorkspaceOrder(ids: Array<number | string>) {
   return request({ url: `${url}order`, method: 'post', data: { ids } });
 }
 
-/** 获取任务区完整草稿。 */
+/** 获取任务区完整草稿。大工作区 JSON 可能超过默认 10 秒。 */
 export function getEtlWorkspace(id: number | string) {
-  return request({ url: `${url}${encodeURIComponent(id)}`, method: 'get' });
+  return request({
+    url: `${url}${encodeURIComponent(id)}`,
+    method: 'get',
+    timeout: 0,
+  });
 }
 
 /** 查看服务端版本是否前进。未变化时不下载草稿。 */
@@ -390,7 +394,7 @@ export function createEtlWorkspace(data: {
   description?: string;
   draftJson?: string;
 }) {
-  return request({ url: `${url}create`, method: 'post', data });
+  return request({ url: `${url}create`, method: 'post', data, timeout: 0 });
 }
 
 /** 工作区只使用权限过滤后的轻量连接目录。 */
@@ -452,11 +456,12 @@ export function executeEtlWorkflow(
     timeout: 0,
   });
 }
-/** 最近的工作区运行记录。 */
+/** 最近的工作区运行记录。列表已去掉配置快照，但仍给足时间，避免大工作区偶发慢查询被 10 秒掐断。 */
 export function listEtlRuns(id: number | string) {
   return request({
     url: `${url}${encodeURIComponent(id)}/runs`,
     method: 'get',
+    timeout: 0,
     showErrorMessage: false,
   });
 }
@@ -523,7 +528,8 @@ export function saveEtlWorkspace(data: {
   saveAsVersion?: boolean;
   versionRemark?: string;
 }) {
-  return request({ url: `${url}save`, method: 'post', data });
+  /** timeout 为 0：保存会上传整份草稿并在服务端再校验，不能按默认 10 秒掐断。 */
+  return request({ url: `${url}save`, method: 'post', data, timeout: 0 });
 }
 
 /** 当前工作区的历史快照，新的在前。 */
@@ -564,11 +570,13 @@ export function copyEtlWorkspace(
 
 /** 对页面、JSON 或 AI 产生的候选配置执行相同的服务端校验。 */
 /** pipelineId 有值时只校验该任务，保存和发布不传，仍检查整个工作区。 */
+/** timeout 为 0：大工作区 JSON 加密和校验可能超过默认 10 秒，不能按普通接口掐断。 */
 export function validateEtlWorkspace(json: string, pipelineId?: string) {
   return request({
     url: `${url}validate`,
     method: 'post',
     data: pipelineId ? { json, pipelineId } : { json },
+    timeout: 0,
   });
 }
 

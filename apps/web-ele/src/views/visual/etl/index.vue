@@ -101,6 +101,7 @@ import {
 import {
   canCancelEtlRun,
   isActiveEtlRunStatus,
+  mergeEtlRunSummary,
   nextEtlLiveDiscoverTick,
   pickActiveEtlRun,
   resolveAttachedRunTitle,
@@ -109,6 +110,7 @@ import { etlPublishBlock } from './etlPublishAccess';
 import { createEtlRequestGate } from './etlRequestGate';
 import { createEtlPreviewSession } from './etlPreviewSession';
 import { buildEtlPreviewJson } from './etlPreviewPayload';
+import { buildEtlValidateJson } from './etlValidatePayload';
 import EtlFieldRules from './EtlFieldRules.vue';
 import EtlCanvas from './EtlCanvas.vue';
 import { createEtlHistory } from './etlHistory';
@@ -431,6 +433,8 @@ const previousQueries = computed(() => {
 const validationErrors = ref<string[]>([]),
   validationWarnings = ref<string[]>([]);
 let validatedSnapshot = '';
+/** 最近一次成功校验的范围：空串表示整份工作区，否则为任务 ID。 */
+let validatedScope = '';
 /** 只展示与当前配置匹配的校验结果；修改后不保留旧的红黄条。 */
 watch(
   () => snapshot(),
@@ -1723,6 +1727,53 @@ function restoreWorkspaceSession(detail: EtlWorkspaceRow) {
     if (cached.full && state.canvasEditorOpen && stepsView.value === 'canvas' && node.value) canvasEditorOpen.value = true;
   });
 }
+/**
+ * 会话缓存命中且服务端 revision 未变时，直接恢复上次编辑状态。
+ * 返回 true 表示本次打开已经处理完（含请求过期）；false 表示需要重新下载草稿。
+ */
+async function restoreUnchangedWorkspace(
+  row: EtlWorkspaceRow,
+  request: number,
+) {
+  const cached = workspaceSessions.get(row.id);
+  if (!cached) return false;
+  try {
+    const sync = unbox<EtlWorkspaceSync>(
+      await syncEtlWorkspace(row.id, cached.remoteRevision),
+    );
+    if (!workspaceRequests.current(request)) return true;
+    if (!sync || sync.changed) return false;
+    if (Number(cached.remoteRevision) !== Number(sync.revision)) return false;
+    const detail: EtlWorkspaceRow = {
+      ...row,
+      revision: sync.revision,
+      workspaceName: sync.workspaceName || cached.workspaceName || row.workspaceName,
+      description: sync.description ?? cached.description,
+      accessRole: sync.accessRole || row.accessRole,
+      updateBy: sync.updateBy,
+      updateTime: sync.updateTime,
+    };
+    suppressedPipelineIds.value = [];
+    activeWorkspace.value = detail;
+    canvasEditorOpen.value = false;
+    draftConflict.value = undefined;
+    runs.value = [];
+    selectedRun.value = undefined;
+    runLogs.value = [];
+    logRequest++;
+    resetLiveConsole();
+    mergeConflicts.value = [];
+    syncBlocked.value = false;
+    restoreWorkspaceSession(detail);
+    rememberEtlWorkspace(detail.id);
+    scheduleCollabPull();
+    void refreshRuns();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 每次打开意图都有独立代次，陈旧响应及其 finally 不允许覆盖新的工作区。 */
 async function openWorkspace(
   row: EtlWorkspaceRow,
@@ -1760,6 +1811,11 @@ async function openWorkspace(
   }
   loading.value = true;
   try {
+    // 切回本次会话里已经打开过、且服务端 revision 没变的工作区时，不再下载整份草稿。
+    if (!force && (await restoreUnchangedWorkspace(row, request))) {
+      return workspaceRequests.current(request);
+    }
+    if (!workspaceRequests.current(request)) return false;
     const detail = unbox<EtlWorkspaceRow>(await getEtlWorkspace(row.id));
     if (!workspaceRequests.current(request)) return false;
     const document = normalizeSqlDocument(parseEtlJson(detail.draftJson || '{}'));
@@ -1782,7 +1838,9 @@ async function openWorkspace(
     preferLocalUntilSave = false;
     validationErrors.value = [];
     validationWarnings.value = [];
-    syncJson();
+    // 步骤视图不展示整份 JSON，打开大工作区时不要先 pretty-print 一遍。
+    if (editorMode.value === 'json') syncJson();
+    else jsonText.value = '';
     markSaved();
     const serverDoc = cloneDocument(doc.value);
     rememberServerBase(serverDoc, detail);
@@ -1803,7 +1861,8 @@ async function openWorkspace(
     restoreWorkspaceSession(detail);
     rememberEtlWorkspace(detail.id);
     scheduleCollabPull();
-    await refreshRuns();
+    // 运行列表不挡住画布和表单；超时或慢查询不能让打开工作区一直转圈。
+    void refreshRuns();
     if (!workspaceRequests.current(request)) return false;
     return true;
   } catch (error) {
@@ -2323,6 +2382,13 @@ async function keepConflictDraft() {
   }
 }
 
+/** 当前草稿若刚做过同范围校验，直接复用结果，避免运行前重复打 validate。 */
+function canReuseValidation(pipelineId = '') {
+  if (snapshot() !== validatedSnapshot || validationErrors.value.length) return false;
+  // 整库校验的警告可能包含其它任务的未完成草稿，不能直接拿来跑当前任务。
+  return validatedScope === pipelineId;
+}
+
 /** 保存 JSON 时统一服务端校验，步骤和手工 JSON 保持同一协议。 */
 async function prepare(): Promise<boolean> {
   const request = workspaceRequests.stamp(),
@@ -2340,6 +2406,11 @@ async function prepare(): Promise<boolean> {
       return false;
     }
   }
+  if (canReuseValidation()) {
+    doc.value = candidate;
+    syncJson();
+    return true;
+  }
   const result = unbox<any>(
     await validateEtlWorkspace(JSON.stringify(candidate)),
   );
@@ -2356,6 +2427,7 @@ async function prepare(): Promise<boolean> {
   doc.value = candidate;
   syncJson();
   validatedSnapshot = snapshot();
+  validatedScope = '';
   return true;
 }
 
@@ -2403,7 +2475,8 @@ async function commitDraft(
   const row = activeWorkspace.value;
   if (!row) return false;
   const base = snapshot();
-  const payload = jsonText.value;
+  // 保存提交紧凑 JSON，避免 pretty-print 把草稿体积放大后再加密上传。
+  const payload = JSON.stringify(doc.value);
   const revision = knownRemoteRevision.value || row.revision;
   try {
     const committed = unbox<EtlWorkspaceRow>(
@@ -3631,19 +3704,22 @@ async function runPipeline() {
       pipeline.value?.id === pipelineId &&
       activeWorkspace.value?.revision === revision;
     // 空 SQL/目标表仅警告不阻断保存。运行前只拦当前任务，其它草稿不参与。
-    const result = unbox<any>(
-      await validateEtlWorkspace(JSON.stringify(doc.value), pipelineId),
-    );
-    if (!stillCurrent()) {
-      say('info', '配置或工作区已变化，请重新运行');
-      return;
-    }
-    validationErrors.value = result.errors || [];
-    validationWarnings.value = result.warnings || [];
-    validatedSnapshot = snapshot();
-    if (!result.valid) {
-      say('error', result.errors?.[0] || '配置无效');
-      return;
+    if (!canReuseValidation(pipelineId)) {
+      const result = unbox<any>(
+        await validateEtlWorkspace(buildEtlValidateJson(doc.value, pipelineId), pipelineId),
+      );
+      if (!stillCurrent()) {
+        say('info', '配置或工作区已变化，请重新运行');
+        return;
+      }
+      validationErrors.value = result.errors || [];
+      validationWarnings.value = result.warnings || [];
+      validatedSnapshot = snapshot();
+      validatedScope = pipelineId;
+      if (!result.valid) {
+        say('error', result.errors?.[0] || '配置无效');
+        return;
+      }
     }
     const incomplete = incompleteDraftWarnings();
     if (incomplete.length) {
@@ -3705,13 +3781,10 @@ function maybeAttachActiveLiveRun(items: EtlRun[]) {
       items.find((item) => item.id === currentId) || liveRunSnapshot.value;
     if (current && isActiveEtlRunStatus(current.status)) {
       if (current.id === currentId && liveRunSnapshot.value?.id === currentId) {
-        liveRunSnapshot.value = {
-          ...liveRunSnapshot.value,
-          ...current,
-          // 列表行缺任务名时保留已挂上的标题，避免轮询把标题刷回空白后再落到别的任务。
-          pipelineName:
-            current.pipelineName || liveRunSnapshot.value.pipelineName,
-        };
+        liveRunSnapshot.value = mergeEtlRunSummary(
+          current,
+          liveRunSnapshot.value,
+        );
       }
       return;
     }
@@ -3829,17 +3902,20 @@ async function runAllPipelines() {
       snapshot() === base &&
       sameWorkspace(activeWorkspace.value?.id, workspaceId) &&
       activeWorkspace.value?.revision === revision;
-    const result = unbox<any>(await validateEtlWorkspace(JSON.stringify(doc.value)));
-    if (!stillCurrent()) {
-      say('info', '配置或工作区已变化，请重新运行');
-      return;
-    }
-    validationErrors.value = result.errors || [];
-    validationWarnings.value = result.warnings || [];
-    validatedSnapshot = snapshot();
-    if (!result.valid) {
-      say('error', result.errors?.[0] || '配置无效');
-      return;
+    if (!canReuseValidation()) {
+      const result = unbox<any>(await validateEtlWorkspace(JSON.stringify(doc.value)));
+      if (!stillCurrent()) {
+        say('info', '配置或工作区已变化，请重新运行');
+        return;
+      }
+      validationErrors.value = result.errors || [];
+      validationWarnings.value = result.warnings || [];
+      validatedSnapshot = snapshot();
+      validatedScope = '';
+      if (!result.valid) {
+        say('error', result.errors?.[0] || '配置无效');
+        return;
+      }
     }
     const incomplete = incompleteDraftWarnings();
     if (incomplete.length) {
@@ -4020,13 +4096,19 @@ async function refreshRunsOnce(forceList = false) {
         return;
       }
       runs.value = items;
-      if (selectedRun.value)
-        selectedRun.value =
-          items.find((item) => item.id === selectedRun.value?.id) ||
-          selectedRun.value;
+      if (selectedRun.value) {
+        const matched = items.find((item) => item.id === selectedRun.value?.id);
+        selectedRun.value = matched
+          ? mergeEtlRunSummary(matched, selectedRun.value)
+          : selectedRun.value;
+      }
       if (liveRunId.value) {
         const matched = items.find((item) => item.id === liveRunId.value);
-        if (matched) liveRunSnapshot.value = matched;
+        if (matched)
+          liveRunSnapshot.value = mergeEtlRunSummary(
+            matched,
+            liveRunSnapshot.value,
+          );
       }
       maybeAttachActiveLiveRun(items);
       liveActive =
@@ -4059,6 +4141,19 @@ async function refreshRunsOnce(forceList = false) {
     if (anyActive) pollTimer = setTimeout(() => void refreshRuns(), 1500);
   } catch {
     scheduleLivePoll(workspaceId);
+  }
+}
+
+/** 列表不再带步骤 JSON，点选历史运行后再拉详情。 */
+async function selectHistoryRun(row?: EtlRun) {
+  if (!row) return;
+  selectedRun.value = mergeEtlRunSummary(row, selectedRun.value);
+  if (row.stepsJson) return;
+  try {
+    const detail = unbox<EtlRun>(await getEtlRun(row.id, true));
+    if (selectedRun.value?.id === row.id) selectedRun.value = detail;
+  } catch {
+    /* 详情失败时仍保留列表摘要，日志分页还可以继续看。 */
   }
 }
 
@@ -4480,7 +4575,7 @@ async function prepareAi(): Promise<boolean> {
     const request = workspaceRequests.stamp();
     const base = snapshot();
     const result = unbox<any>(
-      await validateEtlWorkspace(JSON.stringify(doc.value), edit.scope.pipelineId),
+      await validateEtlWorkspace(buildEtlValidateJson(doc.value, edit.scope.pipelineId), edit.scope.pipelineId),
     );
     if (!workspaceRequests.current(request) || snapshot() !== base) {
       say('info', '配置或工作区已变化，请重新操作');
@@ -4574,7 +4669,7 @@ async function applyAi(candidate: {
       : candidate.workspace;
     const result: any = unbox(
       await validateEtlWorkspace(
-        JSON.stringify(merged),
+        buildEtlValidateJson(merged, pipelineId || undefined),
         pipelineId || undefined,
       ),
     );
@@ -6402,7 +6497,7 @@ onBeforeUnmount(() => {
           highlight-current-row
           max-height="360"
           :empty-text="$tr('暂无运行记录')"
-          @current-change="selectedRun = $event || selectedRun"
+          @current-change="selectHistoryRun"
         >
           <el-table-column
             prop="pipelineName"

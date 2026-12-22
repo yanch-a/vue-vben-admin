@@ -176,12 +176,18 @@ function submitForm() {
           ElMessage.success("修改成功")
           open.value = false
           getList()
+        }).catch((e) => {
+          // 修改邀请码失败时把后端原因提示出来，避免弹窗无反馈
+          ElMessage.error(e?.msg || e?.message || "修改失败")
         })
       } else {
         addInviteCode(form.value).then(response => {
           ElMessage.success("新增成功")
           open.value = false
           getList()
+        }).catch((e) => {
+          // 个人版禁止创建会员，邀请码新增同样会被拦截成 code 460
+          ElMessage.error(e?.msg || e?.message || "新增失败")
         })
       }
     }
@@ -217,6 +223,9 @@ function submitBatchForm() {
         ElMessage.success("批量生成成功")
         batchOpen.value = false
         getList()
+      }).catch((e) => {
+        // 个人版批量生成邀请码同样会被拦截，需要把拒绝原因显示出来
+        ElMessage.error(e?.msg || e?.message || "批量生成失败")
       })
     }
   })

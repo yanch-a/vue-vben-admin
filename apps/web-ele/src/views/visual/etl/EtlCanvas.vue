@@ -637,12 +637,57 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+/** 只改当前任务/步骤的高亮，避免切换 80 个任务时整图重排。搜索中仍走完整重绘。 */
+function highlightSelection() {
+  if (!graph) return;
+  if (keyword.value.trim()) {
+    render();
+    return;
+  }
+  const theme = canvasTheme();
+  if (props.pipelines.some((pipeline) => !graph!.getCellById(groupCellId(pipeline.id))?.isNode())) {
+    render();
+    return;
+  }
+  graph.batchUpdate(() => {
+    for (const pipeline of props.pipelines) {
+      const active = pipeline.id === props.activePipelineId;
+      const group = graph!.getCellById(groupCellId(pipeline.id));
+      if (!group?.isNode()) continue;
+      const size = group.getSize();
+      group.setAttrs(etlGroupAttrs(theme, {
+        active,
+        count: `· ${pipeline.nodes.length} ${translateUiText('个步骤')}`,
+        current: false,
+        dim: false,
+        disabled: pipeline.enabled === false,
+        hit: false,
+        name: pipeline.name || pipeline.id,
+        status: pipeline.enabled === false ? translateUiText('停用') : '',
+        width: size.width,
+      }));
+      for (const node of pipeline.nodes) {
+        const cell = graph!.getCellById(nodeCellId(pipeline.id, node.id));
+        if (!cell?.isNode()) continue;
+        const accent = TYPE_ACCENTS[etlCanvasCategory(node.type)] || theme.primary;
+        cell.setAttrs(etlNodeAttrs(theme, {
+          accent,
+          current: false,
+          dim: false,
+          disabled: node.enabled === false,
+          hit: false,
+          selected: active && node.id === props.selectedId,
+          title: props.titleOf(node),
+        }));
+      }
+    }
+  });
+}
+
 // 名称、类型、引用、连线、位置、任务依赖变化都要更新画布；双击编辑后画布立即更新。
 watch(
   () =>
     JSON.stringify([
-      props.activePipelineId,
-      props.selectedId,
       props.pipelines.map((pipeline) => [
         pipeline.id,
         pipeline.name,
@@ -654,6 +699,10 @@ watch(
       ]),
     ]),
   () => render(),
+);
+watch(
+  () => [props.activePipelineId, props.selectedId],
+  () => highlightSelection(),
 );
 watch(keyword, () => {
   matchIndex.value = 0;

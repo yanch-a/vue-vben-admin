@@ -7,6 +7,7 @@ import {
   canCancelEtlRun,
   isActiveEtlRunStatus,
   nextEtlLiveDiscoverTick,
+  mergeEtlRunSummary,
   pickActiveEtlRun,
   resolveAttachedRunTitle,
 } from './etlLiveAttach';
@@ -156,5 +157,15 @@ describe('etlLiveAttach', () => {
     expect(
       nextEtlLiveDiscoverTick({ liveActive: true, discoverTick: 3, discoverEvery: 4 }),
     ).toEqual({ discover: true, nextTick: 0 });
+  });
+
+  it('keeps previously loaded steps when the summary list omits them', () => {
+    const merged = mergeEtlRunSummary(
+      { id: 'run-1', status: 'SUCCESS', pipelineName: '同步' },
+      { id: 'run-1', status: 'RUNNING', stepsJson: '[{"nodeId":"a"}]', message: '正在执行' },
+    );
+    expect(merged.status).toBe('SUCCESS');
+    expect(merged.stepsJson).toBe('[{"nodeId":"a"}]');
+    expect(merged.pipelineName).toBe('同步');
   });
 });

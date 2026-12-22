@@ -10,7 +10,7 @@ function harness() {
   const text = readFileSync('apps/web-ele/src/views/visual/client/index.vue', 'utf8');
   const script = text.match(/<script[^>]*>([\s\S]*?)<\/script>/)![1]!;
   const ast = ts.createSourceFile('client.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const names = ['runSql', 'stopSql', 'runControlledDdl', 'runFreeDml', 'persistActiveQuery'];
+  const names = ['runSql', 'stopSql', 'runControlledDdl', 'runFreeDml', 'persistQueryTab', 'persistActiveQuery'];
   const functions = ast.statements.filter((node) => ts.isFunctionDeclaration(node) && names.includes(node.name?.text || ''));
   const code = ts.transpileModule('const sqlRuns = new Map();\n' + functions.map((fn) => fn.getText(ast)).join('\n'),
     { compilerOptions:{ target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None } }).outputText;

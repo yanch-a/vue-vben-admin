@@ -2,7 +2,7 @@
 /**
  * 顶部已打开连接栏
  * - 单击切换；关闭按钮关闭页签
- * - 连接页签右键：刷新 / 改颜色 / 已执行 SQL / 导入导出本连接查询 / 关闭、关闭所有、关闭其他
+ * - 连接页签右键：刷新 / 改颜色 / 已执行 SQL / 导入导出本连接查询 / 保存所有未保存查询 / 关闭、关闭所有、关闭其他
  * - 空白区域右键：保存 / 加载服务器工作现场，或导入导出本地临时查询
  * @author yanch
  */
@@ -48,6 +48,8 @@ const emit = defineEmits<{
   executedSql: (sessionId: number | string) => void;
   /** 导入查询记录到当前右键连接 */
   importConnectionQueries: (sessionId: number | string, file: File) => void;
+  /** 保存该连接上全部未保存查询 */
+  saveAllUnsavedQueries: (sessionId: number | string) => void;
 }>();
 
 const { preferences, setConnectionColor } = useClientPreferences();
@@ -153,7 +155,7 @@ function closeCtx() {
 function placeMenu(e: MouseEvent, mode: 'blank' | 'tab') {
   const pad = 8;
   const menuW = 220;
-  const menuH = mode === 'tab' ? 340 : 168;
+  const menuH = mode === 'tab' ? 380 : 168;
   let x = e.clientX;
   let y = e.clientY;
   if (x + menuW > window.innerWidth - pad) {
@@ -262,6 +264,13 @@ function onImportConnectionQueries() {
   if (!sid) return;
   pendingConnectionImportId.value = sid;
   connectionImportInputRef.value?.click();
+}
+
+/** 保存当前右键连接上所有未保存查询。 */
+function onSaveAllUnsavedQueries() {
+  const sid = ctx.sessionId;
+  closeCtx();
+  if (sid) emit('saveAllUnsavedQueries', sid);
 }
 
 function onImportFileChange(event: Event) {
@@ -393,6 +402,9 @@ defineExpose({
           </div>
           <div class="item" @click="onImportConnectionQueries">
             {{ $tr('导入本连接查询记录') }}
+          </div>
+          <div class="item divider" @click="onSaveAllUnsavedQueries">
+            {{ $tr('保存所有未保存查询') }}
           </div>
           <div class="item divider" @click="onCloseCurrent">{{ $tr('关闭') }}</div>
           <div class="item" @click="onCloseAll">{{ $tr('关闭所有') }}</div>

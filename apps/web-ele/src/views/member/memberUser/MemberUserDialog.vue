@@ -194,6 +194,11 @@
             $baseMessage(msg, 'success', 'vab-hey-message-success')
             emit('fetchData')
             close()
+          } catch (e) {
+            // 会员接口走 responseReturn:'body'。后端个人版拦截返回 HTTP 200 + code 460，
+            // 请求层只 reject、不弹全局错误，这里必须把「个人版不能创建会员用户。」展示出来。
+            const err = e || {}
+            $baseMessage(err.msg || err.message || '保存失败', 'error', 'vab-hey-message-error')
           } finally {
             state.saving = false
           }

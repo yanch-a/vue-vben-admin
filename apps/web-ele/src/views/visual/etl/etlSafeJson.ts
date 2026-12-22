@@ -15,7 +15,7 @@ function decimalIdentity(text: string): string {
  * 先由原生 JSON 验证语法，再扫描字符串外的数字字面量，拒绝不能精确往返的数字。
  * 不改数字类型或配置内容；高精度值应明确使用字符串和 cast，错误草稿仍可保留原文。
  */
-export function parseEtlJson(text: string, maxChars=2*1024*1024): any {
+export function parseEtlJson(text: string, maxChars=16*1024*1024): any {
   if (text.length>maxChars) throw new Error(`ETL JSON 超出大小限制（MB）: ${maxChars/1024/1024}`);
   const result=JSON.parse(text);
   let quoted=false, escaped=false;

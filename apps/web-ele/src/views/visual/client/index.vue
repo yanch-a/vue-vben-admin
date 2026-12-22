@@ -118,6 +118,7 @@ import {
   replaceConnectionTabs,
   useQueryTabs,
   type QueryResultSet,
+  type QueryTab,
 } from './composables/useQueryTabs';
 import { visualClientConfig } from './config';
 import { resolveConnectionEnv } from './utils/connectionEnv';
@@ -1183,14 +1184,17 @@ function onOpenLicense() {
   licenseVisible.value = true;
 }
 
-/** 启动时拉取授权：试用可直接用；到期则强制导入 License */
+/** 启动时拉取授权：试用和正式授权可用；试用结束后停留在个人版，不强制导入。 */
 async function refreshLicenseStatus() {
   try {
     const res: any = await getLicenseStatus();
     const data = res?.data || res || {};
     licenseAllowed.value = !!data.allowed;
     if (data.mode === 'TRIAL') {
-      licenseHint.value = `试用剩余约 ${data.trialRemainingDays ?? '-'} 天`;
+      licenseHint.value = `团队功能试用剩余约 ${data.trialRemainingDays ?? '-'} 天`;
+      licenseForce.value = false;
+    } else if (data.mode === 'COMMUNITY' || (data.allowed && data.mode === 'TAMPERED')) {
+      licenseHint.value = '个人版免费';
       licenseForce.value = false;
     } else if (data.mode === 'LICENSED') {
       licenseHint.value = data.customer
@@ -3248,20 +3252,23 @@ async function checkSavedQueryMineExists(
 }
 
 /**
- * 将当前 Tab 落库（新建或更新）。
+ * 将指定页签落库（新建或更新）。
  * 更新前先按 ID 查库：不存在则改为新建，避免误改他人数据或更新幽灵 ID。
+ * silent 用于批量保存：成功不逐条 toast，由调用方汇总。
  */
-async function persistActiveQuery(opts: {
-  preferUpdate: boolean;
-  queryName: string;
-}): Promise<boolean> {
-  if (!activeConnection.value || !activeTab.value) return false;
-  const conn = { ...activeConnection.value };
-  const tab = activeTab.value;
+async function persistQueryTab(
+  conn: NonNullable<typeof activeConnection.value>,
+  tab: QueryTab,
+  opts: {
+    preferUpdate: boolean;
+    queryName: string;
+    silent?: boolean;
+  },
+): Promise<boolean> {
   const instanceName = tab.instanceName || conn.schemaName || '';
   const name = opts.queryName.trim();
   if (!name) {
-    ElMessage.warning('请输入查询名称');
+    if (!opts.silent) ElMessage.warning('请输入查询名称');
     return false;
   }
   if (saveDialog.saving) return false;
@@ -3290,7 +3297,7 @@ async function persistActiveQuery(opts: {
       });
       tab.title = name;
       markTabSaved(tab, sqlText);
-      ElMessage.success('已更新保存');
+      if (!opts.silent) ElMessage.success('已更新保存');
     } else {
       const res: any = await addSavedQuery({
         queryName: name,
@@ -3303,16 +3310,112 @@ async function persistActiveQuery(opts: {
       tab.savedQueryId = data?.id;
       tab.title = name;
       markTabSaved(tab, sqlText);
-      ElMessage.success('已保存');
+      if (!opts.silent) ElMessage.success('已保存');
     }
-    if (activeConnection.value?.id === conn.id) objectTreeRef.value?.reloadQueries?.(instanceName);
+    if (!opts.silent && activeConnection.value?.id === conn.id) {
+      objectTreeRef.value?.reloadQueries?.(instanceName);
+    }
     return true;
   } catch (e: any) {
-    ElMessage.error(e?.msg || e?.message || '保存失败');
+    if (!opts.silent) ElMessage.error(e?.msg || e?.message || '保存失败');
     return false;
   } finally {
     saveDialog.saving = false;
   }
+}
+
+/**
+ * 将当前 Tab 落库（新建或更新）。
+ * 更新前先按 ID 查库：不存在则改为新建，避免误改他人数据或更新幽灵 ID。
+ */
+async function persistActiveQuery(opts: {
+  preferUpdate: boolean;
+  queryName: string;
+}): Promise<boolean> {
+  if (!activeConnection.value || !activeTab.value) return false;
+  return persistQueryTab({ ...activeConnection.value }, activeTab.value, opts);
+}
+
+/** 批量保存时优先用页签标题；默认 Query N 也直接当名称，避免逐个弹命名框。 */
+function resolveBatchQueryName(tab: QueryTab): string {
+  return (
+    resolveDefaultQueryName(tab) ||
+    String(tab.title || '').trim() ||
+    'untitled'
+  );
+}
+
+/**
+ * 连接栏右键：保存该连接上全部未保存查询。
+ * 已关联保存记录的直接更新；尚未入库的按页签标题新建。
+ */
+async function onSaveAllUnsavedQueries(sessionId: number | string) {
+  const conn = openConnections.value.find(
+    (item) => String(item.sessionId) === String(sessionId),
+  );
+  if (!conn) return;
+  if (saveDialog.saving) {
+    ElMessage.warning('正在保存查询，请稍候');
+    return;
+  }
+
+  const dirtyTabs = queryTabsOfConnections([sessionId]).filter((tab) =>
+    isQueryTabDirty(tab),
+  );
+  if (!dirtyTabs.length) {
+    ElMessage.info('没有未保存的查询');
+    return;
+  }
+
+  const dialect = resolveSqlDialect(conn.dbType);
+  const instanceKind = dialect.instanceKind === 'schema' ? 'Schema' : '数据库';
+  let saved = 0;
+  let failed = 0;
+  let skipped = 0;
+  const reloadInstances = new Set<string>();
+
+  for (const tab of dirtyTabs) {
+    if (!tab.sql?.trim()) {
+      skipped += 1;
+      continue;
+    }
+    const instanceName = tab.instanceName || conn.schemaName || '';
+    if (!instanceName) {
+      skipped += 1;
+      continue;
+    }
+    const ok = await persistQueryTab(conn, tab, {
+      preferUpdate: tab.savedQueryId != null,
+      queryName: resolveBatchQueryName(tab),
+      silent: true,
+    });
+    if (ok) {
+      saved += 1;
+      reloadInstances.add(instanceName);
+    } else {
+      failed += 1;
+    }
+  }
+
+  if (saved && activeConnection.value?.id === conn.id) {
+    for (const instanceName of reloadInstances) {
+      objectTreeRef.value?.reloadQueries?.(instanceName);
+    }
+  }
+
+  if (!saved && skipped && !failed) {
+    ElMessage.warning(`请先选择${instanceKind}后再保存`);
+    return;
+  }
+  if (failed && saved) {
+    ElMessage.warning(`已保存 ${saved} 个查询，${failed} 个保存失败`);
+    return;
+  }
+  if (failed) {
+    ElMessage.error('保存失败');
+    return;
+  }
+  ElMessage.success(saved === 1 ? '已保存' : `已保存 ${saved} 个查询`);
 }
 
 /**
@@ -4098,6 +4201,7 @@ onBeforeUnmount(() => {
         @export-connection-queries="exportConnectionQueries"
         @import-connection-queries="importConnectionQueries"
         @executed-sql="onShowExecutedSql"
+        @save-all-unsaved-queries="onSaveAllUnsavedQueries"
       />
       <WorkspaceSnapshotDialog
         v-model="workspaceDialog.visible"

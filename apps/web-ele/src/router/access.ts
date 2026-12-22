@@ -79,6 +79,30 @@ function enableStatefulPageCache(
   });
 }
 
+/**
+ * 数据库客户端不展示 CMS、国学和支付菜单。
+ * 这些入口如果还留在旧库的菜单表里，登录后也不再出现。
+ */
+function hideUnrelatedProductMenus(
+  menus: RouteRecordStringComponent[],
+): RouteRecordStringComponent[] {
+  const hidden =
+    /(?:^|[\\/])(cms|cmscontent|ziwei|divine-secret|divine|bazi|jeepay|lemon-forum|forum)(?:[\\/]|$)|紫微|八字|国学|内容管理|会员套餐|支付配置/i;
+  const next: RouteRecordStringComponent[] = [];
+  for (const menu of menus || []) {
+    const title = menu.meta?.title == null ? '' : String(menu.meta.title);
+    const blob = `${menu.path || ''} ${menu.component || ''} ${menu.name || ''} ${title}`;
+    if (hidden.test(blob)) {
+      continue;
+    }
+    const children = Array.isArray(menu.children)
+      ? hideUnrelatedProductMenus(menu.children as RouteRecordStringComponent[])
+      : menu.children;
+    next.push(children === menu.children ? menu : { ...menu, children });
+  }
+  return next;
+}
+
 function isPageComponent(component?: unknown): boolean {
   return (
     typeof component === 'string' &&
@@ -461,7 +485,9 @@ async function generateAccess(options: GenerateMenuAndRoutesOptions) {
         message: `${$t('common.loadingMenu')}...`,
       });
       const menus = await getAllMenusApi();
-      const cleaned = enableStatefulPageCache(sanitizeMenuTree(menus || []));
+      const cleaned = enableStatefulPageCache(
+        hideUnrelatedProductMenus(sanitizeMenuTree(menus || [])),
+      );
       const flattened = flattenPageDetailChildren(cleaned);
       const withHidden = mergeHiddenPageRoutes(flattened);
       const localized = localizeMenuTitles(withHidden);

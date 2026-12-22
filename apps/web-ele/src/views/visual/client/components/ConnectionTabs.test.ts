@@ -32,6 +32,7 @@ describe('数据库连接栏右键菜单', () => {
       onClose?: (sessionId: number | string) => void;
       onCloseAll?: () => void;
       onCloseOthers?: (sessionId: number | string) => void;
+      onSaveAllUnsavedQueries?: (sessionId: number | string) => void;
     } = {},
   ) {
     const host = document.createElement('div');
@@ -113,6 +114,20 @@ describe('数据库连接栏右键菜单', () => {
     expect(blank.textContent).toContain('保存工作现场');
     expect(blank.textContent).not.toContain('关闭所有');
     expect(blank.textContent).not.toContain('关闭其他');
+    expect(blank.textContent).not.toContain('保存所有未保存查询');
+  });
+
+  it('连接页签右键可以保存所有未保存查询', async () => {
+    const onSaveAllUnsavedQueries = vi.fn();
+    const host = mount(
+      [connection('sess-a', '订单库'), connection('sess-b', '库存库')],
+      { onSaveAllUnsavedQueries },
+    );
+
+    const menu = await openTabMenu(host, 1);
+    expect(menuItem(menu, '保存所有未保存查询')).toBeTruthy();
+    menuItem(menu, '保存所有未保存查询')!.click();
+    expect(onSaveAllUnsavedQueries).toHaveBeenCalledWith('sess-b');
   });
 
   it('精简链接标题只显示连接名，环境标识浮在左上角', async () => {

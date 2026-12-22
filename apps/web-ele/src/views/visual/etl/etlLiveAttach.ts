@@ -20,6 +20,25 @@ export interface EtlAttachableRun {
   status?: string;
   startedAt?: number;
   userId?: number | string;
+  stepsJson?: string;
+  message?: string;
+}
+
+/**
+ * 列表行不再携带 stepsJson。轮询刷新时保留已经拉到的步骤进度，避免详情被摘要覆盖。
+ */
+export function mergeEtlRunSummary<T extends EtlAttachableRun>(
+  summary: T,
+  previous?: T | null,
+): T {
+  if (!previous || previous.id !== summary.id) return summary;
+  return {
+    ...previous,
+    ...summary,
+    stepsJson: summary.stepsJson || previous.stepsJson,
+    message: summary.message || previous.message,
+    pipelineName: summary.pipelineName || previous.pipelineName,
+  };
 }
 
 export function isActiveEtlRunStatus(status?: string): boolean {
