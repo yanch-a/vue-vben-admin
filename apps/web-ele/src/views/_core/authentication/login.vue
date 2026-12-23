@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import type { FormInstance, FormRules } from 'element-plus';
 
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 
 import {
   ElButton,
@@ -14,44 +14,40 @@ import {
 } from 'element-plus';
 
 import {
-  createWxScanQrcodeApi,
+  getCaptchaEnabledApi,
   getPolicyByTypeApi,
-  loginByPhoneApi,
-  pollWxScanStatusApi,
   resetPasswordBySmsApi,
   sendForgotPasswordCodeApi,
-  sendLoginCodeApi,
 } from '#/api';
 import { useAuthStore } from '#/store';
 import { branding, resolveAssetUrl } from '#/store/branding';
 
+import SliderPuzzleCaptcha from './SliderPuzzleCaptcha.vue';
+
 defineOptions({ name: 'Login' });
 
-const WX_LOGIN_SCRIPT =
-  'https://res.wx.qq.com/connect/zh_CN/htmledition/js/wxLogin.js';
-const WX_LOGIN_CONTAINER_ID = 'wx_login_container';
-const WX_SCAN_POLL_INTERVAL = 800;
-const WX_SCAN_POLL_MAX = 30;
 const PRIVACY_AGREED_CACHE_KEY = 'privacy_policy_agreed';
 
 const authStore = useAuthStore();
 
 type LoginType = 'admin' | 'member';
-type AuthMode = 'password' | 'sms' | 'wechat';
 
 const formRef = ref<FormInstance>();
 const forgotFormRef = ref<FormInstance>();
 const loginType = ref<LoginType>('member');
-const authMode = ref<AuthMode>('password');
 const loading = ref(false);
 const passwordVisible = ref(false);
 
 const form = reactive({
   username: '',
   password: '',
-  smsPhone: '',
-  smsCode: '',
+  code: '',
+  uuid: '',
 });
+
+const captchaEnabled = ref(true);
+const captchaPassed = ref(false);
+const captchaDialogVisible = ref(false);
 
 const privacyAgreed = ref(false);
 const policyDialogVisible = ref(false);
@@ -69,15 +65,6 @@ const forgotForm = reactive({
   confirmPassword: '',
 });
 
-const sendCodeLoading = ref(false);
-const smsCountdown = ref(0);
-
-const wxScanLoading = ref(false);
-const wxScanError = ref('');
-const wxScanState = ref('');
-let wxScanPollTimer: null | ReturnType<typeof setInterval> = null;
-let wxScanPollCount = 0;
-let smsTimer: null | ReturnType<typeof setInterval> = null;
 let forgotTimer: null | ReturnType<typeof setInterval> = null;
 
 const rules = computed<FormRules>(() => ({
@@ -86,15 +73,6 @@ const rules = computed<FormRules>(() => ({
     { required: true, message: '请输入密码', trigger: 'blur' },
     { min: 6, message: '密码不能少于6位', trigger: 'blur' },
   ],
-  smsPhone: [
-    { required: true, message: '请输入手机号', trigger: 'blur' },
-    {
-      pattern: /^1[3-9]\d{9}$/,
-      message: '手机号格式不正确',
-      trigger: 'blur',
-    },
-  ],
-  smsCode: [{ required: true, message: '请输入验证码', trigger: 'blur' }],
 }));
 
 const forgotRules: FormRules = {
@@ -148,18 +126,41 @@ function savePrivacyAgreedCache(agreed: boolean) {
 
 function switchLoginType(type: LoginType) {
   loginType.value = type;
-  if (type === 'admin') {
-    authMode.value = 'password';
-    stopWxScanPoll();
+}
+
+function resetCaptchaTicket() {
+  captchaPassed.value = false;
+  form.code = '';
+  form.uuid = '';
+}
+
+async function handleCaptchaSuccess(payload: { ticket: string; uuid: string }) {
+  form.uuid = payload.uuid;
+  form.code = payload.ticket;
+  captchaPassed.value = true;
+  // 先让用户看到通过状态，再关弹窗并提交登录。
+  await new Promise((resolve) => window.setTimeout(resolve, 280));
+  captchaDialogVisible.value = false;
+  await submitLogin();
+}
+
+function openCaptchaDialog() {
+  resetCaptchaTicket();
+  captchaDialogVisible.value = true;
+}
+
+function handleCaptchaDialogClosed() {
+  if (!captchaPassed.value) {
+    resetCaptchaTicket();
   }
 }
 
-function switchAuthMode(mode: AuthMode) {
-  authMode.value = mode;
-  if (mode === 'wechat') {
-    void initWxScanLogin();
-  } else {
-    stopWxScanPoll();
+async function loadCaptchaSwitch() {
+  try {
+    const data = await getCaptchaEnabledApi();
+    captchaEnabled.value = data?.enabled !== false;
+  } catch {
+    captchaEnabled.value = true;
   }
 }
 
@@ -169,70 +170,40 @@ async function handleLogin() {
     return;
   }
 
-  if (loginType.value === 'member' && authMode.value === 'sms') {
-    try {
-      await formRef.value?.validateField(['smsPhone', 'smsCode']);
-    } catch {
-      return;
-    }
-    try {
-      loading.value = true;
-      const { accessToken } = await loginByPhoneApi({
-        phoneNumber: form.smsPhone,
-        code: form.smsCode,
-      });
-      savePrivacyAgreedCache(true);
-      await authStore.loginWithToken(accessToken, 'MEMBER');
-    } finally {
-      loading.value = false;
-    }
-    return;
-  }
-
   try {
     await formRef.value?.validateField(['username', 'password']);
   } catch {
     return;
   }
 
+  if (captchaEnabled.value && !captchaPassed.value) {
+    openCaptchaDialog();
+    return;
+  }
+
+  await submitLogin();
+}
+
+async function submitLogin() {
   try {
     loading.value = true;
     savePrivacyAgreedCache(true);
+    const payload = {
+      username: form.username,
+      password: form.password,
+      code: form.code,
+      uuid: form.uuid,
+    };
     if (loginType.value === 'admin') {
-      await authStore.authLogin({
-        username: form.username,
-        password: form.password,
-      });
+      await authStore.authLogin(payload);
     } else {
-      await authStore.memberLogin({
-        username: form.username,
-        password: form.password,
-      });
+      await authStore.memberLogin(payload);
     }
+  } catch {
+    // 登录失败后票据已作废，下次提交重新弹窗验证。
+    resetCaptchaTicket();
   } finally {
     loading.value = false;
-  }
-}
-
-async function handleSendSmsCode() {
-  if (!/^1[3-9]\d{9}$/.test(form.smsPhone)) {
-    ElMessage.warning('请输入正确手机号');
-    return;
-  }
-  try {
-    sendCodeLoading.value = true;
-    await sendLoginCodeApi(form.smsPhone);
-    ElMessage.success('验证码已发送');
-    smsCountdown.value = 60;
-    smsTimer = setInterval(() => {
-      smsCountdown.value -= 1;
-      if (smsCountdown.value <= 0 && smsTimer) {
-        clearInterval(smsTimer);
-        smsTimer = null;
-      }
-    }, 1000);
-  } finally {
-    sendCodeLoading.value = false;
   }
 }
 
@@ -290,109 +261,13 @@ async function handleForgotSubmit() {
   }
 }
 
-function loadWxLoginScript() {
-  return new Promise<void>((resolve, reject) => {
-    if ((window as any).WxLogin) {
-      resolve();
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = WX_LOGIN_SCRIPT;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error('加载微信登录脚本失败'));
-    document.body.appendChild(script);
-  });
-}
-
-function stopWxScanPoll() {
-  if (wxScanPollTimer) {
-    clearInterval(wxScanPollTimer);
-    wxScanPollTimer = null;
-  }
-  wxScanPollCount = 0;
-}
-
-async function initWxScanLogin() {
-  stopWxScanPoll();
-  wxScanError.value = '';
-  wxScanLoading.value = true;
-  try {
-    const data = await createWxScanQrcodeApi();
-    wxScanState.value = data.state;
-    await nextTick();
-    const container = document.getElementById(WX_LOGIN_CONTAINER_ID);
-    if (container) container.innerHTML = '';
-    await loadWxLoginScript();
-     
-    new (window as any).WxLogin({
-      self_redirect: true,
-      id: WX_LOGIN_CONTAINER_ID,
-      appid: data.appId,
-      scope: 'snsapi_login',
-      redirect_uri: encodeURIComponent(data.redirectUri),
-      state: data.state,
-      style: 'black',
-      href: '',
-    });
-    startWxScanPoll();
-  } catch (error: any) {
-    wxScanError.value = error?.message || '获取微信二维码失败';
-  } finally {
-    wxScanLoading.value = false;
-  }
-}
-
-function startWxScanPoll() {
-  stopWxScanPoll();
-  wxScanPollTimer = setInterval(async () => {
-    wxScanPollCount += 1;
-    if (wxScanPollCount > WX_SCAN_POLL_MAX) {
-      stopWxScanPoll();
-      wxScanError.value = '二维码已过期，请刷新';
-      return;
-    }
-    try {
-      const res = await pollWxScanStatusApi(wxScanState.value);
-      if (res.status === 'success' && res.token) {
-        stopWxScanPoll();
-        if (!privacyAgreed.value) {
-          ElMessage.warning('请先阅读并同意隐私政策');
-          return;
-        }
-        savePrivacyAgreedCache(true);
-        await authStore.loginWithToken(res.token, 'MEMBER');
-      } else if (res.status === 'expired' || res.status === 'error') {
-        stopWxScanPoll();
-        wxScanError.value = res.message || '扫码失败，请刷新二维码';
-      }
-    } catch {
-      // 轮询失败不打断
-    }
-  }, WX_SCAN_POLL_INTERVAL);
-}
-
-function onWxScanMessage(event: MessageEvent) {
-  if (event?.data?.type === 'wxScanLogin' && event.data.token) {
-    stopWxScanPoll();
-    if (!privacyAgreed.value) {
-      ElMessage.warning('请先阅读并同意隐私政策');
-      return;
-    }
-    savePrivacyAgreedCache(true);
-    void authStore.loginWithToken(event.data.token, 'MEMBER');
-  }
-}
-
 onMounted(() => {
   privacyAgreed.value = readPrivacyAgreedCache();
-  window.addEventListener('message', onWxScanMessage);
+  void loadCaptchaSwitch();
 });
 
 onBeforeUnmount(() => {
-  stopWxScanPoll();
-  if (smsTimer) clearInterval(smsTimer);
   if (forgotTimer) clearInterval(forgotTimer);
-  window.removeEventListener('message', onWxScanMessage);
 });
 </script>
 
@@ -431,107 +306,31 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <div v-if="loginType === 'member'" class="lemon-login__modes">
-        <button
-          type="button"
-          :class="{ active: authMode === 'password' }"
-          @click="switchAuthMode('password')"
-        >
-          {{ $tr('密码') }}
-        </button>
-        <button
-          type="button"
-          :class="{ active: authMode === 'sms' }"
-          @click="switchAuthMode('sms')"
-        >
-          {{ $tr('验证码') }}
-        </button>
-        <button
-          type="button"
-          :class="{ active: authMode === 'wechat' }"
-          @click="switchAuthMode('wechat')"
-        >
-          {{ $tr('微信') }}
-        </button>
-      </div>
-
-      <div
-        v-if="loginType === 'member' && authMode === 'wechat'"
-        class="lemon-login__wechat"
-      >
-        <div v-if="wxScanError" class="error">
-          <p>{{ wxScanError }}</p>
-          <ElButton type="primary" link @click="initWxScanLogin">
-            {{ $tr('重新获取') }}
-          </ElButton>
-        </div>
-        <template v-else>
-          <div class="qrcode-wrap">
-            <div v-if="wxScanLoading" class="loading">{{ $tr('二维码加载中...') }}</div>
-            <div :id="WX_LOGIN_CONTAINER_ID" class="qrcode-box"></div>
-          </div>
-          <ElButton type="primary" link @click="initWxScanLogin">
-            {{ $tr('刷新二维码') }}
-          </ElButton>
-        </template>
-      </div>
-
       <ElForm
-        v-show="!(loginType === 'member' && authMode === 'wechat')"
         ref="formRef"
         :model="form"
         :rules="rules"
         size="large"
         @keyup.enter="handleLogin"
       >
-        <template v-if="authMode === 'password' || loginType === 'admin'">
-          <ElFormItem prop="username">
-            <ElInput
-              v-model.trim="form.username"
-              :placeholder="$tr('请输入用户名')"
-              clearable
-            />
-          </ElFormItem>
-          <ElFormItem prop="password">
-            <ElInput
-              v-model.trim="form.password"
-              :type="passwordVisible ? 'text' : 'password'"
-              :placeholder="$tr('请输入密码')"
-              clearable
-              show-password
-            />
-          </ElFormItem>
-        </template>
-
-        <template v-if="loginType === 'member' && authMode === 'sms'">
-          <ElFormItem prop="smsPhone">
-            <ElInput
-              v-model.trim="form.smsPhone"
-              maxlength="11"
-              :placeholder="$tr('请输入手机号')"
-              clearable
-            />
-          </ElFormItem>
-          <ElFormItem prop="smsCode">
-            <div class="sms-row">
-              <ElInput
-                v-model.trim="form.smsCode"
-                maxlength="6"
-                :placeholder="$tr('请输入验证码')"
-              />
-              <ElButton
-                :disabled="smsCountdown > 0"
-                :loading="sendCodeLoading"
-                @click="handleSendSmsCode"
-              >
-                {{ smsCountdown > 0 ? `${smsCountdown}s` : $tr('获取验证码') }}
-              </ElButton>
-            </div>
-          </ElFormItem>
-        </template>
-
+        <ElFormItem prop="username">
+          <ElInput
+            v-model.trim="form.username"
+            :placeholder="$tr('请输入用户名')"
+            clearable
+          />
+        </ElFormItem>
+        <ElFormItem prop="password">
+          <ElInput
+            v-model.trim="form.password"
+            :type="passwordVisible ? 'text' : 'password'"
+            :placeholder="$tr('请输入密码')"
+            clearable
+            show-password
+          />
+        </ElFormItem>
         <div
-          v-if="loginType === 'member' && authMode === 'password'"
+          v-if="loginType === 'member'"
           class="lemon-login__extra"
         >
           <ElButton type="primary" link @click="forgotDialogVisible = true">
@@ -558,6 +357,24 @@ onBeforeUnmount(() => {
         </ElButton>
       </ElForm>
     </div>
+
+    <ElDialog
+      v-model="captchaDialogVisible"
+      :title="$tr('安全验证')"
+      width="368px"
+      align-center
+      append-to-body
+      destroy-on-close
+      :close-on-click-modal="false"
+      @closed="handleCaptchaDialogClosed"
+    >
+      <div class="captcha-dialog-body">
+        <SliderPuzzleCaptcha
+          @reset="resetCaptchaTicket"
+          @success="handleCaptchaSuccess"
+        />
+      </div>
+    </ElDialog>
 
     <ElDialog
       v-model="policyDialogVisible"
@@ -675,7 +492,7 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: 1fr 1fr;
   padding: 4px;
-  margin-bottom: 14px;
+  margin-bottom: 18px;
   background: hsl(var(--muted));
   border-radius: 12px;
 }
@@ -696,51 +513,16 @@ onBeforeUnmount(() => {
   box-shadow: 0 4px 12px rgb(242 193 78 / 28%);
 }
 
-.lemon-login__modes {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 18px;
-}
-
-.lemon-login__modes button {
-  height: 30px;
-  padding: 0 12px;
-  font-size: 13px;
-  cursor: pointer;
-  background: transparent;
-  border: 1px solid hsl(var(--border));
-  border-radius: 999px;
-}
-
-.lemon-login__modes button.active {
-  color: #1a1400;
-  background: #f2c14e;
-  border-color: #f2c14e;
-}
-
-.lemon-login__wechat {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  align-items: center;
-  min-height: 280px;
-}
-
-.qrcode-wrap {
-  position: relative;
-  width: 300px;
-  min-height: 300px;
-}
-
-.qrcode-box {
-  width: 300px;
-  min-height: 300px;
-}
-
 .sms-row {
   display: flex;
   gap: 8px;
   width: 100%;
+}
+
+.captcha-dialog-body {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 8px;
 }
 
 .lemon-login__extra {

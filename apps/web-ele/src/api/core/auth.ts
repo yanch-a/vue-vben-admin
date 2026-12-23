@@ -55,6 +55,34 @@ export async function refreshTokenApi() {
   );
 }
 
+/** 登录页是否需要验证码 */
+export async function getCaptchaEnabledApi() {
+  return requestClient.get<{ enabled: boolean; type?: string }>(
+    '/captcha/enabled',
+  );
+}
+
+/** 获取滑动拼图 */
+export async function getSliderCaptchaApi() {
+  return requestClient.get<{
+    bg: string;
+    height: number;
+    piece: string;
+    uuid: string;
+    width: number;
+    y: number;
+  }>('/captcha/slider');
+}
+
+/** 提交滑块位置，通过后返回登录票据 */
+export async function checkSliderCaptchaApi(data: {
+  durationMs: number;
+  uuid: string;
+  x: number;
+}) {
+  return requestClient.post<{ ticket: string }>('/captcha/slider/check', data);
+}
+
 /** 管理员退出 */
 export async function logoutApi() {
   return requestClient.get('/logout');

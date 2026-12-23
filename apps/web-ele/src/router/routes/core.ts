@@ -59,7 +59,7 @@ const coreRoutes: RouteRecordRaw[] = [
       {
         name: 'CodeLogin',
         path: 'code-login',
-        component: () => import('#/views/_core/authentication/code-login.vue'),
+        redirect: '/auth/login',
         meta: {
           title: $t('page.auth.codeLogin'),
         },
@@ -67,8 +67,7 @@ const coreRoutes: RouteRecordRaw[] = [
       {
         name: 'QrCodeLogin',
         path: 'qrcode-login',
-        component: () =>
-          import('#/views/_core/authentication/qrcode-login.vue'),
+        redirect: '/auth/login',
         meta: {
           title: $t('page.auth.qrcodeLogin'),
         },
