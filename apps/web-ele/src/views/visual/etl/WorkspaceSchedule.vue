@@ -35,8 +35,7 @@ function sameWorkspace(left?: string | number | null, right?: string | number | 
 }
 
 const emit = defineEmits<{
-  logs: (workspaceId: string | number, runId: string) => void;
-}>();
+  logs: [workspaceId: string | number, runId: string];}>();
 const visible = ref(false),
   loading = ref(false),
   saving = ref(false),

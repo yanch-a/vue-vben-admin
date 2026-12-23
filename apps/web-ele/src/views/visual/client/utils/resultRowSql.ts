@@ -6,7 +6,7 @@
  */
 import { createResultValueWriter, resultValuePredicate, type ResultEditParameter } from './resultComparison';
 import { topLevelWords } from './sqlTopLevel';
-import { resolveDialectFamily, resolveSqlDialect } from '../dialect/sqlDialect';
+import { normalizeDbTypeCode, resolveDialectFamily, resolveSqlDialect } from '../dialect/sqlDialect';
 
 export interface TableRef {
   /** SQL Server 三段限定名中的数据库。 */
@@ -140,8 +140,8 @@ function splitFromTableChunks(fromPart: string): string[] {
   return chunks;
 }
 
-function extractFromClause(sql: string): string | null {
-  const words = topLevelWords(sql);
+function extractFromClause(sql: string, dbType?: string | null): string | null {
+  const words = topLevelWords(sql, dbType);
   const select = words.findIndex((w) => w.word === 'SELECT');
   if (select < 0) return null;
   // UNION/DISTINCT/GROUP 的行没有唯一物理来源，结果保持只读。
@@ -178,9 +178,9 @@ function parseTableChunk(chunk: string): QueryTableRef | null {
  * 解析 SELECT 的 FROM / JOIN 全部表（含子查询的跳过）。
  * 用于联表编辑：按表分别 UPDATE。
  */
-export function parseQueryTables(sql: string): QueryTableRef[] {
+export function parseQueryTables(sql: string, dbType?: string | null): QueryTableRef[] {
   if (!sql) return [];
-  const from = extractFromClause(sql);
+  const from = extractFromClause(sql, dbType);
   if (!from) return [];
   const out: QueryTableRef[] = [];
   const seen = new Set<string>();
@@ -188,7 +188,7 @@ export function parseQueryTables(sql: string): QueryTableRef[] {
     const t = parseTableChunk(chunk);
     // 存在派生表时不能把剩下的一张物理表误当成整个结果的唯一来源。
     if (!t?.table) return [];
-    const outerSelect = topLevelWords(sql).find((w) => w.word === 'SELECT');
+    const outerSelect = topLevelWords(sql, dbType).find((w) => w.word === 'SELECT');
     const prefix = sql.slice(0, outerSelect?.start ?? 0);
     // CTE 名是临时结果，不是可直接 UPDATE 的物理表。
     if (/^\s*WITH\b/i.test(prefix)) {
@@ -204,8 +204,8 @@ export function parseQueryTables(sql: string): QueryTableRef[] {
 }
 
 /** 从 SELECT SQL 解析主表（第一张 FROM 表） */
-export function parseTableFromSql(sql: string): TableRef | null {
-  const tables = parseQueryTables(sql);
+export function parseTableFromSql(sql: string, dbType?: string | null): TableRef | null {
+  const tables = parseQueryTables(sql, dbType);
   if (!tables.length) return null;
   const t = tables[0]!;
   return { catalog: t.catalog, schema: t.schema, table: t.table };
@@ -360,11 +360,25 @@ export function metadataTableName(
   if (!ref.schema) {
     return ref.table;
   }
-  if (family === 'MYSQL_LIKE' || family === 'ORACLE_LIKE' || family === 'SQLITE_LIKE') {
+  // MySQL / SQLite / 达梦 / H2 的 schema 作为 instanceName 传递，表名保持裸表名
+  if (
+    family === 'MYSQL_LIKE'
+    || family === 'SQLITE_LIKE'
+    || family === 'H2_LIKE'
+    || (family === 'ORACLE_LIKE' && normalizeDbTypeCode(dbType) === 'DM')
+  ) {
     return ref.table;
   }
-  const def = family === 'SQLSERVER_LIKE' ? 'dbo' : 'public';
-  if (ref.schema.toLowerCase() === def.toLowerCase()) {
+  // Oracle（非达梦）跨 owner 查询必须保留 owner.table，否则后端按登录用户查不到表
+  if (family === 'ORACLE_LIKE') {
+    return `${ref.schema}.${ref.table}`;
+  }
+  // PostgreSQL 显式写了 public.table 时保留 schema 前缀，避免 search_path 非 public 时取错表
+  if (family === 'POSTGRES_LIKE') {
+    return `${ref.schema}.${ref.table}`;
+  }
+  // SQL Server 默认 schema dbo 可省略，其余保留 schema.table
+  if (family === 'SQLSERVER_LIKE' && ref.schema.toLowerCase() === 'dbo') {
     return ref.table;
   }
   return `${ref.schema}.${ref.table}`;
@@ -373,6 +387,7 @@ export function metadataTableName(
 /**
  * 拉列和主键时用的库名。
  * MySQL 族里 `库`.`表` 的第一段就是库，必须按 SQL 限定名查，不能用左侧当前选中库。
+ * H2 与达梦的一级实例就是 Schema/Owner，跨 Schema 查询时同步切换到 ref.schema。
  * PostgreSQL / SQL Server / Oracle 的 schema 不是库，仍用当前库。
  */
 export function metadataInstanceName(
@@ -380,9 +395,15 @@ export function metadataInstanceName(
   dbType: string | undefined | null,
   currentInstance: string,
 ): string {
-  if (resolveDialectFamily(dbType) === 'SQLSERVER_LIKE' && ref.catalog) return ref.catalog;
+  const family = resolveDialectFamily(dbType);
+  if (family === 'SQLSERVER_LIKE' && ref.catalog) return ref.catalog;
   const qualified = (ref.schema || '').trim();
-  if (resolveDialectFamily(dbType) === 'MYSQL_LIKE' && qualified) {
+  if (
+    qualified
+    && (family === 'MYSQL_LIKE'
+      || family === 'H2_LIKE'
+      || (family === 'ORACLE_LIKE' && normalizeDbTypeCode(dbType) === 'DM'))
+  ) {
     return qualified;
   }
   return currentInstance;

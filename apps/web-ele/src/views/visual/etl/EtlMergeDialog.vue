@@ -19,8 +19,7 @@ const props = defineProps<{
   document: EtlWorkspaceDocument;
 }>();
 const emit = defineEmits<{
-  apply: (document: EtlWorkspaceDocument, summary: string) => void;
-}>();
+  apply: [document: EtlWorkspaceDocument, summary: string];}>();
 
 const visible = ref(false);
 const loadingIds = ref<string[]>([]);

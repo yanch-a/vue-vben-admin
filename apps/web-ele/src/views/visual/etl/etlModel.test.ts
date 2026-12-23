@@ -1,3 +1,4 @@
+import type { EtlAiEditScope } from './etlModel';
 /**
  * ETL 三种编辑模式共享模型的基础回归测试。
  *
@@ -310,7 +311,7 @@ describe('etlModel', () => {
     if ('json' in chosen) {
       expect(JSON.parse(chosen.json).pipelines.map((item: { id: string }) => item.id)).toEqual(['task-b']);
     }
-    expect(buildAiWorkspace(document, 'task-b', 'workspace').scope).toMatchObject({
+    expect((buildAiWorkspace(document, 'task-b', 'workspace') as { scope: EtlAiEditScope }).scope).toMatchObject({
       mode: 'workspace',
     });
 

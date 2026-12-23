@@ -2,18 +2,26 @@
  * 保留位置用于切分外层 SELECT，避免将 CTE 或标量子查询的 FROM 当作目标表。
  * @author yanch
  */
-export function topLevelWords(sql: string): { word: string; start: number; end: number }[] {
+import { resolveDialectFamily } from '../dialect/dbTypes';
+
+export function topLevelWords(sql: string, dbType?: string | null): { word: string; start: number; end: number }[] {
   const out: { word: string; start: number; end: number }[] = [];
+  const family = dbType ? resolveDialectFamily(dbType) : 'MYSQL_LIKE';
+  const hashComment = family === 'MYSQL_LIKE';
+  const backslashEscape = family === 'MYSQL_LIKE';
   let depth = 0;
   for (let i = 0; i < sql.length;) {
     const c = sql[i]!;
-    if (sql.startsWith('--', i) || c === '#') { const end = sql.indexOf('\n', i); i = end < 0 ? sql.length : end + 1; continue; }
+    if (sql.startsWith('--', i) || (hashComment && c === '#')) { const end = sql.indexOf('\n', i); i = end < 0 ? sql.length : end + 1; continue; }
     if (sql.startsWith('/*', i)) { const end = sql.indexOf('*/', i + 2); i = end < 0 ? sql.length : end + 2; continue; }
     if (c === "'" || c === '"' || c === '`' || c === '[') {
+      const prev = i > 0 ? sql[i - 1] : '';
+      const isPgEscapeStr = c === "'" && family === 'POSTGRES_LIKE' && (prev === 'E' || prev === 'e') && (i < 2 || !/[A-Za-z0-9_$]/.test(sql[i - 2]!));
+      const allowBackslash = c === "'" && (backslashEscape || isPgEscapeStr);
       const close = c === '[' ? ']' : c;
       i++;
       while (i < sql.length) {
-        if (sql[i] === '\\' && c === "'") { i += 2; continue; }
+        if (allowBackslash && sql[i] === '\\') { i += 2; continue; }
         if (sql[i++] === close) { if (sql[i] === close) i++; else break; }
       }
       continue;

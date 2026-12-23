@@ -339,7 +339,7 @@ const isJoinQuery = computed(() => {
   }
   if ((props.tableMetas?.length || 0) > 1) return true;
   const sql = props.result?.sourceSql || '';
-  return parseQueryTables(sql).length > 1;
+  return parseQueryTables(sql, props.dbType).length > 1;
 });
 
 /**

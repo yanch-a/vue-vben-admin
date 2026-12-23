@@ -172,8 +172,40 @@ function skipSqlWord(text: string, pos: number, stopDelimiter = ';'): number {
   return p;
 }
 
+interface SqlLexMode {
+  hashComment: boolean;
+  backslashEscape: boolean;
+  pgEscapeString: boolean;
+}
+
+function resolveSqlLexMode(dbType?: string | null): SqlLexMode {
+  if (!dbType) {
+    return { hashComment: true, backslashEscape: true, pgEscapeString: false };
+  }
+  const family = resolveDialectFamily(dbType);
+  if (family === 'MYSQL_LIKE') {
+    return { hashComment: true, backslashEscape: true, pgEscapeString: false };
+  }
+  if (family === 'POSTGRES_LIKE') {
+    return { hashComment: false, backslashEscape: false, pgEscapeString: true };
+  }
+  return { hashComment: false, backslashEscape: false, pgEscapeString: false };
+}
+
+function allowBackslashForQuote(text: string, pos: number, quote: string, lex: SqlLexMode): boolean {
+  if (quote === '`') return false;
+  if (lex.backslashEscape) return true;
+  if (quote === "'" && lex.pgEscapeString && pos > 0) {
+    const prev = text[pos - 1];
+    if ((prev === 'E' || prev === 'e') && (pos < 2 || !/[A-Za-z0-9_$]/.test(text[pos - 2]!))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 跳过空白和注释，不越过字符串。供例程头识别使用。 */
-function skipSqlTrivia(text: string, pos: number): number {
+function skipSqlTrivia(text: string, pos: number, hashComment = true): number {
   let p = pos;
   while (p < text.length) {
     const c = text[p]!;
@@ -186,7 +218,7 @@ function skipSqlTrivia(text: string, pos: number): number {
       while (p < text.length && text[p] !== '\n' && text[p] !== '\r') p++;
       continue;
     }
-    if (c === '#') {
+    if (hashComment && c === '#') {
       while (p < text.length && text[p] !== '\n' && text[p] !== '\r') p++;
       continue;
     }
@@ -204,9 +236,14 @@ function skipSqlTrivia(text: string, pos: number): number {
 /**
  * 从引号开始扫描。
  * closed 为 false 表示直到文本末尾都没有配对引号，end 停在末尾。
- * 反引号标识符不做反斜杠转义；单引号和双引号按 MySQL 习惯跳过转义字符。
+ * 仅 MySQL 族或 PostgreSQL E'...' 转义串启用反斜杠转义，避免标准 SQL 路径字符串（如 'C:\temp\'）吞掉后续分号。
  */
-function scanQuotedSpan(text: string, pos: number, quote: string): { end: number; closed: boolean } {
+function scanQuotedSpan(
+  text: string,
+  pos: number,
+  quote: string,
+  backslashEscape = true,
+): { end: number; closed: boolean } {
   let p = pos + 1;
   while (p < text.length) {
     const d = text[p]!;
@@ -218,13 +255,13 @@ function scanQuotedSpan(text: string, pos: number, quote: string): { end: number
       }
       return { end: p, closed: true };
     }
-    if (d === '\\' && quote !== '`' && p < text.length) p++;
+    if (backslashEscape && d === '\\' && quote !== '`' && p < text.length) p++;
   }
   return { end: text.length, closed: false };
 }
 
-function skipQuotedSpan(text: string, pos: number, quote: string): number {
-  return scanQuotedSpan(text, pos, quote).end;
+function skipQuotedSpan(text: string, pos: number, quote: string, backslashEscape = true): number {
+  return scanQuotedSpan(text, pos, quote, backslashEscape).end;
 }
 
 /**
@@ -654,7 +691,8 @@ function declareReachesBegin(text: string, pos: number): boolean {
  * 引号没有闭合时，不能把后面的语句全部吞进这一条；下一行若是新的 SQL，就从那里重新切开。
  * 返回每条语句在原文中的 [start, end)（不含末尾终止符）。
  */
-export function splitSqlStatements(fullText: string): SqlRange[] {
+export function splitSqlStatements(fullText: string, dbType?: string | null): SqlRange[] {
+  const lex = resolveSqlLexMode(dbType);
   const ranges: SqlRange[] = [];
   const text = fullText || '';
   const n = text.length;
@@ -676,7 +714,7 @@ export function splitSqlStatements(fullText: string): SqlRange[] {
   };
 
   while (i < n) {
-    i = skipSqlTrivia(text, i);
+    i = skipSqlTrivia(text, i, lex.hashComment);
     if (i >= n) break;
 
     // DELIMITER $$ 这类客户端指令不执行，只切换后面语句的结束符
@@ -719,7 +757,7 @@ export function splitSqlStatements(fullText: string): SqlRange[] {
         while (i < n && text[i] !== '\n' && text[i] !== '\r') i++;
         continue;
       }
-      if (c === '#') {
+      if (lex.hashComment && c === '#') {
         while (i < n && text[i] !== '\n' && text[i] !== '\r') i++;
         continue;
       }
@@ -730,7 +768,7 @@ export function splitSqlStatements(fullText: string): SqlRange[] {
         continue;
       }
       if (c === "'" || c === '"' || c === '`') {
-        const quoted = scanQuotedSpan(text, i, c);
+        const quoted = scanQuotedSpan(text, i, c, allowBackslashForQuote(text, i, c, lex));
         if (quoted.closed) {
           // 闭合引号只跳过内容，不改语句起始标记。BEGIN 后直接写字符串时，END 仍要能配对。
           i = quoted.end;
@@ -843,9 +881,9 @@ export function splitSqlStatements(fullText: string): SqlRange[] {
  * 取出按分号切开的语句文本（已去掉首尾空白）。
  * 编辑器用来判断选区里是不是多条 SQL。
  */
-export function listSqlStatements(fullText: string): string[] {
+export function listSqlStatements(fullText: string, dbType?: string | null): string[] {
   const text = fullText || '';
-  return splitSqlStatements(text)
+  return splitSqlStatements(text, dbType)
     .map((range) => text.slice(range.start, range.end).trim())
     .filter((sql) => sql.length > 0);
 }
@@ -872,6 +910,7 @@ export function extractExecutableSqlRange(
   fullText: string,
   cursorOffset: number,
   selection?: SqlRange | null,
+  dbType?: string | null,
 ): { range: SqlRange; text: string } | null {
   const text = fullText || '';
   if (selection && selection.end > selection.start) {
@@ -881,7 +920,7 @@ export function extractExecutableSqlRange(
     return { range, text: slice };
   }
   if (!text.trim()) return null;
-  const ranges = splitSqlStatements(text);
+  const ranges = splitSqlStatements(text, dbType);
   if (!ranges.length) {
     const range = tightenSqlRange(text, { start: 0, end: text.length });
     return { range, text: text.slice(range.start, range.end) };
@@ -918,8 +957,9 @@ export function extractExecutableSql(
   fullText: string,
   cursorOffset: number,
   selection?: SqlRange | null,
+  dbType?: string | null,
 ): string {
-  return extractExecutableSqlRange(fullText, cursorOffset, selection)?.text?.trim() || '';
+  return extractExecutableSqlRange(fullText, cursorOffset, selection, dbType)?.text?.trim() || '';
 }
 
 /**

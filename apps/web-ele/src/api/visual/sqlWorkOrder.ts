@@ -65,6 +65,7 @@ export interface SqlAuditResult {
 
 export interface SqlWorkOrder {
   id: number | string;
+  submitterId?: number | string;
   title: string;
   dbConfigId: number | string;
   instanceName: string;
@@ -129,6 +130,32 @@ export function submitWorkOrder(
   data?: { forceSubmit?: boolean; forceReason?: string },
 ) {
   return request({ url: url + id + '/submit', method: 'post', data: data || {} });
+}
+
+/** 逐条执行明细（detail.executionResults），旧工单为空列表 */
+export interface SqlWorkOrderExecutionResult {
+  /** 后端从 0 开始计数 */
+  index?: number;
+  sqlPreview?: string;
+  status?: string;
+  affectedRows?: number | null;
+  durationMs?: number | null;
+  errorMessage?: string;
+}
+
+/** 提交人草稿/已驳回工单规则预检：只跑内置规则，不调大模型，不改变工单状态 */
+export function precheckWorkOrder(id: number | string) {
+  return request({ url: url + id + '/precheck', method: 'post', timeout: 0 });
+}
+
+/** 提交人撤回本人待审批工单，撤回后回到草稿 */
+export function withdrawWorkOrder(id: number | string) {
+  return request({ url: url + id + '/withdraw', method: 'post' });
+}
+
+/** 提交人删除本人草稿工单 */
+export function deleteWorkOrderDraft(id: number | string) {
+  return request({ url: url + id, method: 'delete' });
 }
 
 /** 规则预审（快路径）：立即返回规则步骤与报告，不调大模型 */

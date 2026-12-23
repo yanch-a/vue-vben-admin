@@ -8,9 +8,9 @@ LemonDB is built for developers and DBAs. The desktop client brings a SQL editor
 
 ## Project status and validation scope
 
-**LemonDB is under active development and available as a preview. Validation currently focuses on core workflows for MySQL-family databases. This does not mean that every MySQL-compatible product, version, or feature has been validated.**
+**LemonDB is under active development. Core workflows for MySQL-family databases, PostgreSQL, data pipelines (ETL), Redis, and SQL work orders are supported and validated; this does not mean that every compatible product, version, or feature has been validated.**
 
-Other database adapters and extended capabilities—including the AI assistant, AI schema documentation, visual queries and relation canvas, migration and backup, ETL, Redis, SQL work orders, and BI dashboards—are currently **experimental** and still being refined. Feature entries and demonstration screenshots show the current implementation; they do not establish production readiness or full compatibility. Before production use, validate your database version, permission configuration, and operational workflows.
+Other database adapters and extended capabilities—including the AI assistant, AI schema documentation, visual queries and relation canvas, migration and backup, and BI dashboards—are currently **experimental** and still being refined. Feature entries and demonstration screenshots show the current implementation; they do not establish production readiness or full compatibility. Before production use, validate your database version, permission configuration, and operational workflows.
 
 ## Demo and download
 
@@ -54,7 +54,7 @@ Generate, explain, and optimize SQL using the active connection and schema; inve
 
 ### 4. ETL data-pipeline canvas
 
-Orchestrate multi-task pipelines on a canvas: field mapping, read-only result previews, schedules, and collaboration entry points (**experimental**). Drag nodes to arrange the flow; common actions such as rename and delete are available from the context menu.
+Orchestrate multi-task pipelines on a canvas: field mapping, read-only result previews, schedules, and collaboration entry points. Drag nodes to arrange the flow; common actions such as rename and delete are available from the context menu.
 
 ![ETL pipeline](./docs/images/en/11-etl-pipeline.png)
 
@@ -86,13 +86,13 @@ LemonDB fits production environments where users cannot reach databases directly
 | SQL workbench | Context-aware completion; shortcuts for run / save / format / Explain; query tabs; result browse and edit; history |
 | Queries under databases | Save named queries per connection and database; reopen from the object tree; import SQL files |
 | AI assistant / schema docs | Generate, explain, optimize SQL; analyze errors; chart help; full/incremental docs and change detection (experimental) |
-| Data pipelines (ETL) | Canvas multi-task flows, field mapping, read-only preview, schedules, Kettle import entry (experimental) |
+| Data pipelines (ETL) | Canvas multi-task flows, field mapping, read-only preview, schedules, Kettle import entry |
 | Multi-server tabs | Several environments in one window with isolated sessions and local profiles |
-| Database connections | Validation focuses on MySQL-family; PostgreSQL, Oracle, SQL Server, Dameng, H2, SQLite, MongoDB, and others are experimental adapters |
+| Database connections | MySQL-family databases and PostgreSQL are supported; Oracle, SQL Server, Dameng, H2, SQLite, MongoDB, and others are experimental adapters |
 | Visual queries and relation canvas | Organize queries visually and explore relationships (experimental) |
 | Migration and backup | Cross-connection copy, SQL import/export, backup and native import with background progress |
-| Redis console | Keys / types / TTL, edit values, CLI mode (experimental) |
-| SQL work orders and permissions | Submit, review, execute; connection / database / table ACL (experimental) |
+| Redis console | Keys / types / TTL, edit values, CLI mode |
+| SQL work orders and permissions | Submit, review, execute; connection / database / table ACL |
 | BI dashboards | Bind SQL to charts and publish views (experimental) |
 
 Validation follows “Project status and validation scope.” Available operations depend on dialect, drivers, and account permissions. OceanBase, PolarDB, KingbaseES, and GaussDB/openGauss adapters also need version-specific checks.

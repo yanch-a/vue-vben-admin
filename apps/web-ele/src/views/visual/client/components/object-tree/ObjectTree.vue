@@ -62,8 +62,8 @@ const props = defineProps<{
   filterText?: string;
   /** SQL 编辑器当前选中的库/实例，对象树对应节点后显示绿点 */
   activeInstanceName?: string;
-  /** 仅由 PG/Oracle 族包装组件传入；默认不启用，保持 MySQL 树路径独立。 */
-  schemaMode?: 'oracle' | 'postgresql';
+  /** 仅由 PG/Oracle/SQL Server 族包装组件传入；默认不启用，保持 MySQL 树路径独立。 */
+  schemaMode?: 'oracle' | 'postgresql' | 'sqlserver';
 }>();
 
 const emit = defineEmits<{
@@ -329,10 +329,12 @@ async function fetchSchemaChildren(instanceName: string, dbConfigId: number | st
       if (bucket) bucket[kind]!.push(toProgramNode(instanceName, kind, object));
     }
   }
-  // 旧版查询没有 schemaName：PG 归 public，Oracle 归当前可见的第一个 owner。
+  // 旧版查询没有 schemaName：PG 归 public，SQL Server 归 dbo，Oracle 归当前可见的第一个 owner。
   const fallbackSchema = props.schemaMode === 'postgresql'
     ? 'public'
-    : (grouped.keys().next().value || instanceName);
+    : props.schemaMode === 'sqlserver'
+      ? 'dbo'
+      : (grouped.keys().next().value || instanceName);
   for (const query of queries) {
     const schemaName = query.schemaName || fallbackSchema;
     const bucket = ensureSchema(schemaName);

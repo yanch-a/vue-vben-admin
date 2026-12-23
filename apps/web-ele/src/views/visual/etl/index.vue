@@ -53,12 +53,15 @@ import {
   copyEtlWorkspace,
   createEtlWorkspace,
   deleteEtlWorkspace,
+  etlTableInfoColumns,
   executeEtlWorkflow,
+  getEtlTableInfo,
   getEtlWorkspace,
   getEtlRun,
   listEtlRuns,
   listEtlRunLogs,
   listEtlSources,
+  listEtlTables,
   listEtlWorkspaces,
   previewEtlStep,
   publishEtlWorkspace,
@@ -68,11 +71,6 @@ import {
   syncEtlWorkspace,
   validateEtlWorkspace,
 } from '#/api/visual/etl';
-import {
-  clearDatabaseMetadataCache,
-  getTableColumns,
-  getTables,
-} from '#/api/visual/database';
 import AiChatWindow from '#/views/visual/client/components/ai/AiChatWindow.vue';
 import JsonEditorPanel from '#/views/visual/client/components/query/JsonEditorPanel.vue';
 import WorkspaceSources from './WorkspaceSources.vue';
@@ -1839,8 +1837,8 @@ async function openWorkspace(
     validationErrors.value = [];
     validationWarnings.value = [];
     // 步骤视图不展示整份 JSON，打开大工作区时不要先 pretty-print 一遍。
-    if (editorMode.value === 'json') syncJson();
-    else jsonText.value = '';
+    // 上方已固定切回步骤视图，这里只需清掉 JSON 文本，避免大工作区无谓 pretty-print。
+    jsonText.value = '';
     markSaved();
     const serverDoc = cloneDocument(doc.value);
     rememberServerBase(serverDoc, detail);
@@ -3338,9 +3336,9 @@ async function loadTargetTableColumns() {
       qualifiedName: table,
       schemaName: table.includes('.') ? table.split('.').slice(0, -1).join('.') : source.schema,
     });
-    const response: any = await getTableColumns(source.dbConfigId, source.instance, metaKey || table);
+    const response: unknown = await getEtlTableInfo(source.dbConfigId, source.instance, metaKey || table);
     if (request !== targetColumnsRequest) return;
-    const list = unbox<any[]>(response) || response?.data || response || [];
+    const list = etlTableInfoColumns(response);
     targetTableColumns.value = (Array.isArray(list) ? list : [])
       .map((column: any) => String(column?.fieldName || column?.columnName || column?.name || '').trim())
       .filter(Boolean);
@@ -4257,16 +4255,10 @@ async function loadCatalog(refresh = false) {
   }
   catalogLoading.value = true;
   try {
-    if (refresh) {
-      await clearDatabaseMetadataCache(
-        source.dbConfigId,
-        source.instance,
-        source.schema || undefined,
-      );
-    }
     if (request !== catalogRequest) return;
+    // ETL 自有表目录接口不走 dataBaseOperate 的 IndexedDB 缓存，refresh 直接重新请求。
     const tables =
-      unbox<any[]>(await getTables(source.dbConfigId, source.instance)) || [];
+      unbox<any[]>(await listEtlTables(source.dbConfigId, source.instance)) || [];
     if (request !== catalogRequest) return;
     catalog.value = source.schema
       ? tables.filter((item) => item.schemaName === source.schema)
@@ -4355,12 +4347,12 @@ async function insertTable(item: any) {
   try {
     let columns: string[] = [];
     if (source?.dbConfigId && source.instance && metaKey) {
-      const response: any = await getTableColumns(
+      const response: unknown = await getEtlTableInfo(
         source.dbConfigId,
         source.instance,
         metaKey,
       );
-      const list = unbox<any[]>(response) || response?.data || response || [];
+      const list = etlTableInfoColumns(response);
       columns = (Array.isArray(list) ? list : [])
         .map((column: any) =>
           String(
@@ -5216,7 +5208,7 @@ onBeforeUnmount(() => {
           ></div>
           <section class="task-content">
             <div class="task-scroll">
-            <div v-if="editorMode === 'json'" class="json-panel">
+            <div v-if="String(editorMode) === 'json'" class="json-panel">
               <JsonEditorPanel
                 v-model="jsonText"
                 v-model:valid="jsonValid"
@@ -5241,7 +5233,7 @@ onBeforeUnmount(() => {
                   type="primary"
                   :icon="VideoPlay"
                   :loading="running && !showStopTaskRun"
-                  :disabled="editorMode === 'json' || showStopTaskRun"
+                  :disabled="showStopTaskRun"
                   @click="runPipeline"
                   >{{ $tr('运行') }}</el-button
                 ><el-button

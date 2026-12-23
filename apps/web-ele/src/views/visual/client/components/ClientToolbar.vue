@@ -11,8 +11,10 @@ defineProps<{
   hasConnection: boolean;
   /** 运行中的后台任务数（角标） */
   taskCount?: number;
-  /** 授权状态短提示（试用剩余 / 已授权） */
+  /** 授权状态短提示（试用剩余 / 已授权；客户名最多 5 个字） */
   licenseHint?: string;
+  /** 许可证按钮悬停提示，已授权时包含完整客户名称 */
+  licenseHintTitle?: string;
 }>();
 
 const emit = defineEmits<{
@@ -139,7 +141,11 @@ function onSystemCommand(cmd: string | number) {
     <ElButton size="small" @click="emit('mcp')">
       {{ $tr('MCP 接入') }}
     </ElButton>
-    <ElButton size="small" @click="emit('license')" :title="$tr('产品许可证 / License')">
+    <ElButton
+      size="small"
+      @click="emit('license')"
+      :title="licenseHintTitle || $tr('产品许可证 / License')"
+    >
       {{ $tr('许可证') }}
       <span v-if="licenseHint" class="lic-hint">（{{ licenseHint }}）</span>
     </ElButton>

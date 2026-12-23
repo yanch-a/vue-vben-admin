@@ -43,18 +43,17 @@ const props = defineProps<{
   dirtyIds?: string[];
 }>();
 const emit = defineEmits<{
-  select: (arg0: string) => void;
-  add: (arg0: boolean) => void;
-  addExample: () => void;
-  delete: (arg0: string) => void;
+  select: [arg0: string];
+  add: [arg0: boolean];
+  addExample: [];
+  delete: [arg0: string];
   /** 右键复制任务。组件只把任务 ID 交出去，由页面插入新草稿。 */
-  copy: (arg0: string) => void;
+  copy: [arg0: string];
   /** 右键把该任务退回上次保存的内容，不影响其它任务。 */
-  restore: (arg0: string) => void;
+  restore: [arg0: string];
   /** 右键启用或停用任务，只改草稿里的 enabled，不立刻请求后端。 */
-  enabled: (id: string, enabled: boolean) => void;
-  position: (arg0: string) => void;
-}>();
+  enabled: [id: string, enabled: boolean];
+  position: [arg0: string];}>();
 
 const workspaceKey = computed(() => String(props.workspaceId));
 const closed = ref<string[]>(

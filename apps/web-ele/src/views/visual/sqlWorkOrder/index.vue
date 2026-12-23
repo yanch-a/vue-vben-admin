@@ -18,6 +18,7 @@ import {
 import { useRoute, useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
+import { useUserStore } from '@vben/stores';
 
 import { ArrowLeft, Download, Plus, Refresh, Search } from '@element-plus/icons-vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -27,24 +28,51 @@ import { getInstances } from '#/api/visual/database';
 import {
   auditWorkOrder,
   auditWorkOrderRules,
+  deleteWorkOrderDraft,
   downloadWorkOrderRollback,
   executeWorkOrder,
   executeWorkOrderOverride,
+  precheckWorkOrder,
   reviewWorkOrder,
   saveWorkOrder,
   submitWorkOrder,
+  withdrawWorkOrder,
   workOrderCapabilities,
   workOrderDetail,
   workOrderPage,
 } from '#/api/visual/sqlWorkOrder';
 import { getDbConfigList } from '#/api/visual/vq';
+import { translateUiText as tr } from '#/locales/ui-text';
 import { isChangeWindowBlockedMessage } from '#/views/visual/client/utils/connectionEnv';
 
 import { normalizeInstanceNames } from './instanceOptions';
+import {
+  canDeleteWorkOrderDraft,
+  canEditWorkOrder,
+  canPrecheckWorkOrder,
+  canSubmitWorkOrder,
+  canWithdrawWorkOrder,
+  executionResultStatusLabel,
+  executionResultStatusType,
+  normalizeExecutionResults,
+  shouldShowExecutionResults,
+  type WorkOrderActionContext,
+} from './workOrderView';
 
 defineOptions({ name: 'SqlWorkOrder' });
 
 const router = useRouter();
+const userStore = useUserStore();
+/** 当前登录用户 ID，用于判断工单是否本人提交（未知时按 scope 退化判断） */
+const currentUserId = computed<number | string | undefined>(() => {
+  const info = userStore.userInfo as any;
+  return info?.userId ?? info?.id ?? undefined;
+});
+const actionCtx = computed<WorkOrderActionContext>(() => ({
+  dba: dba.value,
+  scope: scope.value,
+  currentUserId: currentUserId.value,
+}));
 const route = useRoute();
 const loading = ref(false);
 /** DBA 点击执行期间的忙标记，与列表 loading 分开，避免互相打断。 */
@@ -90,13 +118,28 @@ const models = ref<any[]>([]);
 const auditSteps = ref<SqlAuditStep[]>([]);
 const auditResult = ref<SqlAuditResult | null>(null);
 let auditProgressTimer: ReturnType<typeof setInterval> | undefined;
+/** 提交人规则预检结果弹窗 */
+const precheckVisible = ref(false);
+const precheckLoading = ref(false);
+const precheckResult = ref<SqlAuditResult | null>(null);
+const precheckOrder = ref<SqlWorkOrder | null>(null);
+const withdrawingId = ref<number | string | null>(null);
+const deletingId = ref<number | string | null>(null);
+/** 详情中的逐条执行明细；旧工单为空数组 */
+const executionResults = computed(() => normalizeExecutionResults(detail.value?.executionResults));
+const showExecutionResults = computed(() =>
+  shouldShowExecutionResults(detail.value?.order?.status, executionResults.value),
+);
 let refreshTimer: ReturnType<typeof setInterval> | undefined;
 
 const statusOptions = [
   ['DRAFT', '草稿'], ['PENDING', '待审批'], ['APPROVED', '已通过'],
   ['REJECTED', '已驳回'], ['PREPARING', '准备回滚'], ['EXECUTING', '执行中'], ['SUCCESS', '执行成功'], ['FAILED', '执行失败'],
-];
-const statusLabel = Object.fromEntries(statusOptions);
+] as const;
+/** 状态文案随语言切换 */
+const statusLabel = computed<Record<string, string>>(() =>
+  Object.fromEntries(statusOptions.map(([value, label]) => [value, tr(label)])),
+);
 
 /** 审计轨迹 action 中文名 */
 const eventActionLabel: Record<string, string> = {
@@ -112,16 +155,20 @@ const eventActionLabel: Record<string, string> = {
   EXECUTE_FAILED: '执行失败',
   EXECUTION_QUEUE_REJECTED: '执行排队失败',
   CHANGE_WINDOW_OVERRIDE: '变更窗口外强制执行',
+  WITHDRAW: '撤回工单',
+  PRECHECK: '规则预检',
+  RULE_PRECHECK: '规则预检',
+  DELETE_DRAFT: '删除草稿',
 };
 
 /** 前端预演步骤（等待接口期间给用户过程感；完成后会被真实步骤替换） */
 const AUDIT_PREVIEW_STEPS: SqlAuditStep[] = [
-  { code: 'PARSE', title: '解析 SQL 语句', status: 'pending', detail: '等待开始' },
-  { code: 'SCHEMA', title: 'Schema 对象检查', status: 'pending', detail: '等待开始' },
-  { code: 'RULES', title: '执行内置规则集', status: 'pending', detail: '等待开始' },
-  { code: 'ESTIMATE', title: '影响行数估算', status: 'pending', detail: '等待开始' },
-  { code: 'AI', title: '调用大模型生成建议', status: 'pending', detail: '等待开始' },
-  { code: 'SUMMARY', title: '汇总审计报告', status: 'pending', detail: '等待开始' },
+  { code: 'PARSE', get title() { return tr('解析 SQL 语句'); }, status: 'pending', get detail() { return tr('等待开始'); } },
+  { code: 'SCHEMA', get title() { return tr('Schema 对象检查'); }, status: 'pending', get detail() { return tr('等待开始'); } },
+  { code: 'RULES', get title() { return tr('执行内置规则集'); }, status: 'pending', get detail() { return tr('等待开始'); } },
+  { code: 'ESTIMATE', get title() { return tr('影响行数估算'); }, status: 'pending', get detail() { return tr('等待开始'); } },
+  { code: 'AI', get title() { return tr('调用大模型生成建议'); }, status: 'pending', get detail() { return tr('等待开始'); } },
+  { code: 'SUMMARY', get title() { return tr('汇总审计报告'); }, status: 'pending', get detail() { return tr('等待开始'); } },
 ];
 
 const auditSession = computed(() => detail.value?.auditSession || null);
@@ -154,7 +201,7 @@ function isMessageBoxCancel(error: unknown): boolean {
  * sqlWorkOrder 走 utils/request（responseReturn:body），业务码失败不会触发全局 ElMessage，
  * 调用方必须自行弹错；同时兼容 msg / message / response.data.msg 几种形态。
  */
-function errorMessage(error: any, fallback = '操作失败'): string {
+function errorMessage(error: any, fallback = tr('操作失败')): string {
   return String(
     error?.msg
       || error?.message
@@ -180,12 +227,12 @@ function stepStatusType(status?: string) {
 }
 
 function stepStatusLabel(status?: string) {
-  if (status === 'success') return '完成';
-  if (status === 'failed') return '失败';
-  if (status === 'running') return '进行中';
-  if (status === 'skipped') return '跳过';
-  if (status === 'disabled') return '未启用';
-  if (status === 'pending') return '等待';
+  if (status === 'success') return tr('完成');
+  if (status === 'failed') return tr('失败');
+  if (status === 'running') return tr('进行中');
+  if (status === 'skipped') return tr('跳过');
+  if (status === 'disabled') return tr('未启用');
+  if (status === 'pending') return tr('等待');
   return status || '-';
 }
 
@@ -197,7 +244,8 @@ function formatDuration(ms?: number) {
 }
 
 function eventLabel(action?: string) {
-  return eventActionLabel[action || ''] || action || '-';
+  const label = eventActionLabel[action || ''];
+  return label ? tr(label) : action || '-';
 }
 
 function stopAuditProgressPreview() {
@@ -216,7 +264,7 @@ function startAuditProgressPreview() {
     const list = auditSteps.value;
     const previous = index > 0 ? list[index - 1] : undefined;
     if (previous?.status === 'running') {
-      list[index - 1] = { ...previous, status: 'success', detail: '已完成（等待最终结果确认）' };
+      list[index - 1] = { ...previous, status: 'success', detail: tr('已完成（等待最终结果确认）') };
     }
     if (index >= list.length) {
       stopAuditProgressPreview();
@@ -227,7 +275,7 @@ function startAuditProgressPreview() {
     list[index] = {
       ...current,
       status: 'running',
-      detail: index === 4 ? '正在等待大模型返回…' : '执行中…',
+      detail: index === 4 ? tr('正在等待大模型返回…') : tr('执行中…'),
     };
     auditSteps.value = [...list];
     index += 1;
@@ -273,7 +321,7 @@ async function onConnectionChange() {
     instances.value = normalizeInstanceNames(await getInstances(form.dbConfigId));
     if (instances.value.length === 1) form.instanceName = instances.value[0] || '';
   } catch (error: any) {
-    ElMessage.error(error?.message || '加载实例列表失败');
+    ElMessage.error(error?.message || tr('加载实例列表失败'));
   } finally {
     instancesLoading.value = false;
   }
@@ -315,23 +363,23 @@ async function editOrder(row: SqlWorkOrder) {
   Object.assign(form, {
     id: order.id, title: order.title, dbConfigId: order.dbConfigId,
     instanceName: order.instanceName, scriptText: order.scriptText,
-    changeNote: `基于 v${order.currentVersion} 修改`,
+    changeNote: `${tr('基于')} v${order.currentVersion} ${tr('修改')}`,
   });
   const savedInstance = order.instanceName;
   await onConnectionChange();
   if (instances.value.includes(savedInstance)) form.instanceName = savedInstance;
-  else ElMessage.warning(`原目标实例「${savedInstance}」已不可用，请重新选择`);
+  else ElMessage.warning(`${tr('原目标实例')}「${savedInstance}」${tr('已不可用，请重新选择')}`);
   editorVisible.value = true;
 }
 
 async function saveDraft() {
   if (!form.title.trim() || !form.dbConfigId || !form.instanceName || !form.scriptText.trim()) {
-    ElMessage.warning('请填写标题、连接、实例和 SQL 脚本'); return;
+    ElMessage.warning(tr('请填写标题、连接、实例和 SQL 脚本')); return;
   }
   editorSaving.value = true;
   try {
     await saveWorkOrder({ ...form });
-    ElMessage.success('草稿已保存并生成新版本');
+    ElMessage.success(tr('草稿已保存并生成新版本'));
     editorVisible.value = false;
     await load();
   } finally { editorSaving.value = false; }
@@ -357,30 +405,124 @@ async function submit(row: SqlWorkOrder, force = false) {
   try {
     if (force) {
       const prompt: any = await ElMessageBox.prompt(
-        '审计存在 ERROR，强制提交将留下 FORCE_SUBMIT 事件。请填写原因：',
-        '强制提交',
-        { inputValidator: (v: string) => Boolean(v?.trim()) || '必须填写强制提交原因', type: 'error' },
+        tr('审计存在 ERROR，强制提交将留下 FORCE_SUBMIT 事件。请填写原因：'),
+        tr('强制提交'),
+        { inputValidator: (v: string) => Boolean(v?.trim()) || tr('必须填写强制提交原因'), type: 'error' },
       );
       await submitWorkOrder(row.id, { forceSubmit: true, forceReason: prompt.value });
     } else {
-      await ElMessageBox.confirm('提交后脚本将锁定，修改需驳回后生成新版本。确认提交？', '提交 DBA 审批', { type: 'warning' });
+      await ElMessageBox.confirm(tr('提交后脚本将锁定，修改需驳回后生成新版本。确认提交？'), tr('提交 DBA 审批'), { type: 'warning' });
       try {
         await submitWorkOrder(row.id, {});
       } catch (error: any) {
         const message = errorMessage(error);
-        if (canForceSubmit.value && (message.includes('ERROR') || message.includes('forceSubmit') || message.includes('禁止提交'))) {
-          await ElMessageBox.confirm(`${message}\n\n是否强制提交？`, '审计拦截', { type: 'error', confirmButtonText: '强制提交' });
+        if (canForceSubmit.value && (message.includes('ERROR') || message.includes('forceSubmit') || message.includes('禁止提交') || message.includes(tr('禁止提交')))) {
+          await ElMessageBox.confirm(`${message}\n\n${tr('是否强制提交？')}`, tr('审计拦截'), { type: 'error', confirmButtonText: tr('强制提交') });
           return submit(row, true);
         }
         throw error;
       }
     }
-    ElMessage.success(force ? '已强制提交审批' : '已提交审批');
+    ElMessage.success(force ? tr('已强制提交审批') : tr('已提交审批'));
     await load();
   } catch (error: any) {
     if (isMessageBoxCancel(error)) return;
-    ElMessage.error(errorMessage(error, '提交失败'));
+    ElMessage.error(errorMessage(error, tr('提交失败')));
   }
+}
+
+/** 提交人规则预检：草稿/已驳回工单提交前查看内置规则结果 */
+async function precheck(row: SqlWorkOrder) {
+  precheckOrder.value = row;
+  precheckResult.value = null;
+  precheckVisible.value = true;
+  precheckLoading.value = true;
+  try {
+    precheckResult.value = unbox(await precheckWorkOrder(row.id)) as SqlAuditResult;
+    await load(false);
+    if (detailVisible.value && String(detail.value?.order?.id) === String(row.id)) {
+      await openDetail(row, false);
+    }
+  } catch (error: any) {
+    precheckVisible.value = false;
+    ElMessage.error(errorMessage(error, tr('规则预检失败')));
+  } finally {
+    precheckLoading.value = false;
+  }
+}
+
+/** 提交人撤回本人待审批工单，撤回后回到草稿可继续修改 */
+async function withdraw(row: SqlWorkOrder) {
+  try {
+    await ElMessageBox.confirm(
+      tr('撤回后工单回到草稿状态，可修改后重新提交。确认撤回？'),
+      tr('撤回工单'),
+      { type: 'warning' },
+    );
+  } catch (error) {
+    if (isMessageBoxCancel(error)) return;
+    ElMessage.error(errorMessage(error));
+    return;
+  }
+  withdrawingId.value = row.id;
+  try {
+    await withdrawWorkOrder(row.id);
+    ElMessage.success(tr('工单已撤回为草稿'));
+    await load();
+    if (detailVisible.value && String(detail.value?.order?.id) === String(row.id)) {
+      await openDetail(row, false);
+    }
+  } catch (error: any) {
+    ElMessage.error(errorMessage(error, tr('撤回失败')));
+  } finally {
+    withdrawingId.value = null;
+  }
+}
+
+/** 提交人删除本人草稿 */
+async function deleteDraft(row: SqlWorkOrder) {
+  try {
+    await ElMessageBox.confirm(
+      tr('删除后草稿不可恢复。确认删除草稿') + '「' + row.title + '」？',
+      tr('删除草稿'),
+      { type: 'warning', confirmButtonText: tr('删除') },
+    );
+  } catch (error) {
+    if (isMessageBoxCancel(error)) return;
+    ElMessage.error(errorMessage(error));
+    return;
+  }
+  deletingId.value = row.id;
+  try {
+    await deleteWorkOrderDraft(row.id);
+    ElMessage.success(tr('草稿已删除'));
+    if (detailVisible.value && String(detail.value?.order?.id) === String(row.id)) {
+      detailVisible.value = false;
+    }
+    await load();
+  } catch (error: any) {
+    ElMessage.error(errorMessage(error, tr('删除失败')));
+  } finally {
+    deletingId.value = null;
+  }
+}
+
+function closePrecheckDialog() {
+  precheckVisible.value = false;
+  precheckResult.value = null;
+  precheckOrder.value = null;
+}
+
+/** 预检弹窗中直接提交当前草稿 */
+async function submitFromPrecheck() {
+  const order = precheckOrder.value;
+  if (!order) return;
+  closePrecheckDialog();
+  await submit(order);
+}
+
+function executionDurationText(ms?: number | null) {
+  return ms == null ? '-' : formatDuration(ms) || '0ms';
 }
 
 function typeForFinding(status?: string) {
@@ -405,7 +547,7 @@ async function openAudit(row?: SqlWorkOrder) {
     models.value = groups.flatMap((group: any) => (group.models || []).map((model: any) => ({ ...model, providerName: group.providerName || group.name })));
     auditForm.modelId = models.value.find((m: any) => m.isDefault === 1)?.id || models.value[0]?.id;
   }
-  auditForm.question = '检查危险操作、锁表和性能风险，并结合上线规范判断是否建议通过。';
+  auditForm.question = tr('检查危险操作、锁表和性能风险，并结合上线规范判断是否建议通过。');
   detail.value = detail.value || { order };
   if (!detail.value.order?.scriptText) detail.value.order = order;
   auditPhase.value = 'form';
@@ -429,10 +571,10 @@ async function runAudit() {
     const ruleSteps = Array.isArray(rules?.steps) ? [...rules.steps] : [];
     const liveSteps = ruleSteps.map((step) => {
       if (step.code === 'AI') {
-        return { ...step, status: 'running', detail: step.detail || '正在等待大模型返回…' };
+        return { ...step, status: 'running', detail: step.detail || tr('正在等待大模型返回…') };
       }
       if (step.code === 'SUMMARY') {
-        return { ...step, status: 'pending', detail: step.detail || '等待 AI 建议完成后汇总' };
+        return { ...step, status: 'pending', detail: step.detail || tr('等待 AI 建议完成后汇总') };
       }
       return step;
     });
@@ -449,16 +591,16 @@ async function runAudit() {
     auditResult.value = result;
     auditPhase.value = 'done';
     if (result?.aiStatus === 'failed') {
-      ElMessage.warning('规则审计已完成，但 AI 建议生成失败：' + (result.aiError || '未知错误'));
+      ElMessage.warning(tr('规则审计已完成，但 AI 建议生成失败：') + (result.aiError || tr('未知错误')));
     } else {
-      ElMessage.success('AI 审计完成，结果已写入工单记录');
+      ElMessage.success(tr('AI 审计完成，结果已写入工单记录'));
     }
     await openDetail(order);
     await load();
   } catch (error: any) {
     if (auditResult.value?.ruleReportMarkdown) {
       auditPhase.value = 'done';
-      ElMessage.warning(errorMessage(error, 'AI 阶段失败，已保留规则审计结果'));
+      ElMessage.warning(errorMessage(error, tr('AI 阶段失败，已保留规则审计结果')));
       try {
         await openDetail(order);
         await load();
@@ -467,7 +609,7 @@ async function runAudit() {
       }
     } else {
       auditPhase.value = 'form';
-      ElMessage.error(errorMessage(error, 'AI 审计失败'));
+      ElMessage.error(errorMessage(error, tr('AI 审计失败')));
     }
   } finally {
     stopAuditProgressPreview();
@@ -487,12 +629,12 @@ function closeAuditDialog() {
 
 async function review(row: SqlWorkOrder, approved: boolean) {
   const result: any = await ElMessageBox.prompt(
-    approved ? '请输入通过意见（可简短说明上线窗口）' : '请输入驳回原因',
-    approved ? '审批通过' : '驳回工单',
-    { inputValidator: (value: string) => approved || Boolean(value?.trim()) || '驳回时必须填写原因', type: approved ? 'success' : 'warning' },
+    approved ? tr('请输入通过意见（可简短说明上线窗口）') : tr('请输入驳回原因'),
+    approved ? tr('审批通过') : tr('驳回工单'),
+    { inputValidator: (value: string) => approved || Boolean(value?.trim()) || tr('驳回时必须填写原因'), type: approved ? 'success' : 'warning' },
   );
   await reviewWorkOrder(row.id, { approved, comment: result.value });
-  ElMessage.success(approved ? '审批已通过' : '工单已驳回'); await load();
+  ElMessage.success(approved ? tr('审批已通过') : tr('工单已驳回')); await load();
 }
 
 async function execute(row: SqlWorkOrder) {
@@ -500,8 +642,8 @@ async function execute(row: SqlWorkOrder) {
   if (executing.value) return;
   try {
     await ElMessageBox.confirm(
-      '系统会先读取旧数据并生成回滚文件，成功后才执行 SQL。确认开始？',
-      '执行已审批工单',
+      tr('系统会先读取旧数据并生成回滚文件，成功后才执行 SQL。确认开始？'),
+      tr('执行已审批工单'),
       { type: 'warning' },
     );
   } catch (error) {
@@ -530,13 +672,13 @@ async function execute(row: SqlWorkOrder) {
           }
           try {
             const result: any = await ElMessageBox.prompt(
-              `${message}\n\n如确需在变更窗口外执行，请填写强制执行原因（将写入工单审计记录）：`,
-              '变更窗口外强制执行',
+              `${message}\n\n${tr('如确需在变更窗口外执行，请填写强制执行原因（将写入工单审计记录）：')}`,
+              tr('变更窗口外强制执行'),
               {
                 type: 'error',
-                confirmButtonText: '强制执行',
+                confirmButtonText: tr('强制执行'),
                 inputValidator: (value: string) =>
-                  (value?.trim().length ?? 0) >= 5 || '原因不少于 5 个字',
+                  (value?.trim().length ?? 0) >= 5 || tr('原因不少于 5 个字'),
               },
             );
             overrideReason = String(result.value || '').trim();
@@ -548,15 +690,16 @@ async function execute(row: SqlWorkOrder) {
           continue;
         }
         // 仅“回滚不完整”允许二次确认后带 allowIncompleteRollback 重试，其它错误直接提示。
-        if (allowIncomplete || (!message.includes('人工回滚') && !message.includes('无法自动还原'))) {
-          ElMessage.error(message || '执行失败');
+        if (allowIncomplete || (!message.includes('人工回滚') && !message.includes('无法自动还原')
+          && !message.includes(tr('人工回滚')) && !message.includes(tr('无法自动还原')))) {
+          ElMessage.error(message || tr('执行失败'));
           return;
         }
         try {
           await ElMessageBox.confirm(
-            `${message}\n\n确认由 DBA 人工处理无法自动还原的部分？`,
-            '回滚不完整',
-            { type: 'error', confirmButtonText: '接受风险并执行' },
+            `${message}\n\n${tr('确认由 DBA 人工处理无法自动还原的部分？')}`,
+            tr('回滚不完整'),
+            { type: 'error', confirmButtonText: tr('接受风险并执行') },
           );
         } catch (inner) {
           if (isMessageBoxCancel(inner)) return;
@@ -566,11 +709,11 @@ async function execute(row: SqlWorkOrder) {
         allowIncomplete = true;
       }
     }
-    ElMessage.success('回滚文件已生成，工单进入执行队列');
+    ElMessage.success(tr('回滚文件已生成，工单进入执行队列'));
     await load();
   } catch (error: any) {
     if (isMessageBoxCancel(error)) return;
-    ElMessage.error(errorMessage(error, '执行失败'));
+    ElMessage.error(errorMessage(error, tr('执行失败')));
   } finally {
     executing.value = false;
   }
@@ -581,7 +724,7 @@ async function downloadRollback(row: SqlWorkOrder) {
     const data: any = await downloadWorkOrderRollback(row.id);
     const blob = unwrapFileBlob(data);
     if (!blob) {
-      ElMessage.error('下载失败：未收到有效文件');
+      ElMessage.error(tr('下载失败：未收到有效文件'));
       return;
     }
     const errMsg = await readBlobErrorMessage(blob);
@@ -591,7 +734,7 @@ async function downloadRollback(row: SqlWorkOrder) {
     }
     await downloadBlobAsFile(blob, `work-order-${row.id}-rollback.sql`);
   } catch (e: any) {
-    ElMessage.error(e?.msg || e?.message || '下载失败');
+    ElMessage.error(e?.msg || e?.message || tr('下载失败'));
   }
 }
 
@@ -651,7 +794,7 @@ function openCreateFromRoute() {
   const title =
     (matched && prefill?.title?.trim()) ||
     (typeof q.title === 'string' && q.title) ||
-    `SQL 变更 ${new Date().toLocaleString()}`;
+    `${tr('SQL 变更')} ${new Date().toLocaleString()}`;
   const dbConfigId =
     (matched && prefill?.dbConfigId) ||
     (q.dbConfigId != null && q.dbConfigId !== '' ? String(q.dbConfigId) : undefined);
@@ -667,7 +810,7 @@ function openCreateFromRoute() {
     dbConfigId,
     instanceName,
     scriptText,
-    changeNote: '由 SQL 客户端提交',
+    changeNote: tr('由 SQL 客户端提交'),
   });
   if (matched) clearPrefillPayload();
 }
@@ -727,7 +870,7 @@ watch(
         <div class="filters">
           <ElInput v-model="query.title" clearable :placeholder="$tr('标题')" :prefix-icon="Search" @keyup.enter="() => load()" />
           <ElSelect v-model="query.status" clearable :placeholder="$tr('全部状态')">
-            <ElOption v-for="item in statusOptions" :key="item[0]" :label="item[1]" :value="item[0]" />
+            <ElOption v-for="item in statusOptions" :key="item[0]" :label="$tr(item[1])" :value="item[0]" />
           </ElSelect>
           <ElButton :icon="Refresh" circle :title="$tr('刷新')" @click="() => load()" />
           <ElButton v-if="roleReady" type="primary" :icon="Plus" @click="createOrder()">{{ $tr('新建工单') }}</ElButton>
@@ -756,8 +899,11 @@ watch(
         <ElTableColumn :label="$tr('操作')" fixed="right" min-width="330">
           <template #default="{ row }">
             <ElButton link type="primary" @click="openDetail(row)">{{ $tr('详情') }}</ElButton>
-            <ElButton v-if="(!dba || scope === 'mine') && ['DRAFT','REJECTED'].includes(row.status)" link @click="editOrder(row)">{{ $tr('编辑') }}</ElButton>
-            <ElButton v-if="(!dba || scope === 'mine') && ['DRAFT','REJECTED'].includes(row.status)" link type="primary" @click="submit(row)">{{ $tr('提交') }}</ElButton>
+            <ElButton v-if="canEditWorkOrder(actionCtx, row)" link @click="editOrder(row)">{{ $tr('编辑') }}</ElButton>
+            <ElButton v-if="canPrecheckWorkOrder(actionCtx, row)" link type="primary" @click="precheck(row)">{{ $tr('规则预检') }}</ElButton>
+            <ElButton v-if="canSubmitWorkOrder(actionCtx, row)" link type="primary" @click="submit(row)">{{ $tr('提交') }}</ElButton>
+            <ElButton v-if="canWithdrawWorkOrder(actionCtx, row)" link type="warning" :loading="withdrawingId === row.id" @click="withdraw(row)">{{ $tr('撤回') }}</ElButton>
+            <ElButton v-if="canDeleteWorkOrderDraft(actionCtx, row)" link type="danger" :loading="deletingId === row.id" @click="deleteDraft(row)">{{ $tr('删除') }}</ElButton>
             <template v-if="dba && scope === 'review'">
               <ElButton v-if="canAudit && ['PENDING','APPROVED'].includes(row.status)" link type="primary" @click="openDetail(row).then(() => openAudit())">{{ $tr('AI 审计') }}</ElButton>
               <ElButton v-if="row.status === 'PENDING'" link type="success" @click="review(row, true)">{{ $tr('通过') }}</ElButton>
@@ -771,7 +917,7 @@ watch(
       <ElPagination v-model:current-page="query.pageNum" v-model:page-size="query.pageSize" :total="total" layout="total, sizes, prev, pager, next" @change="load" />
     </div>
 
-    <ElDialog v-model="editorVisible" :title="form.id ? '编辑工单并生成新版本' : '新建 SQL 工单'" width="820px" destroy-on-close>
+    <ElDialog v-model="editorVisible" :title="form.id ? $tr('编辑工单并生成新版本') : $tr('新建 SQL 工单')" width="820px" destroy-on-close>
       <ElForm label-position="top">
         <ElFormItem :label="$tr('标题')"><ElInput v-model="form.title" maxlength="160" show-word-limit /></ElFormItem>
         <div class="target-row">
@@ -860,7 +1006,7 @@ watch(
               v-if="auditSession.aiStatus === 'failed'"
               type="warning"
               :closable="false"
-              :title="auditSession.aiError || 'AI 建议生成失败'"
+              :title="auditSession.aiError || $tr('AI 建议生成失败')"
               style="margin-bottom: 8px"
             />
             <div v-if="auditSession.question" class="audit-question">{{ $tr('DBA 问题：') }}{{ auditSession.question }}</div>
@@ -874,6 +1020,28 @@ watch(
 
         <h4>{{ $tr('SQL 脚本') }}</h4><pre class="code">{{ detail.order.scriptText }}</pre>
         <template v-if="detail.order.executionMessage"><h4>{{ $tr('执行状态') }}</h4><ElAlert :title="detail.order.executionMessage" :type="detail.order.status === 'FAILED' ? 'error' : 'info'" :closable="false" /></template>
+        <template v-if="showExecutionResults">
+          <h4>{{ $tr('逐条执行明细') }}</h4>
+          <ElTable v-if="executionResults.length" :data="executionResults" size="small" border>
+            <ElTableColumn prop="seq" :label="$tr('序号')" width="64" />
+            <ElTableColumn prop="sqlPreview" :label="$tr('SQL 预览')" min-width="240" show-overflow-tooltip />
+            <ElTableColumn :label="$tr('状态')" width="90">
+              <template #default="{ row }">
+                <ElTag :type="executionResultStatusType(row.status)" size="small">{{ $tr(executionResultStatusLabel(row.status)) }}</ElTag>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn :label="$tr('影响行数')" width="100">
+              <template #default="{ row }">{{ row.affectedRows == null ? '-' : row.affectedRows }}</template>
+            </ElTableColumn>
+            <ElTableColumn :label="$tr('耗时')" width="90">
+              <template #default="{ row }">{{ executionDurationText(row.durationMs) }}</template>
+            </ElTableColumn>
+            <ElTableColumn :label="$tr('错误信息')" min-width="200" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.errorMessage || '-' }}</template>
+            </ElTableColumn>
+          </ElTable>
+          <ElEmpty v-else :description="$tr('暂无逐条执行明细（旧工单仅保留执行状态摘要）')" :image-size="56" />
+        </template>
         <h4>{{ $tr('版本记录') }}</h4><ElTable :data="detail.versions" size="small"><ElTableColumn prop="versionNo" :label="$tr('版本')" width="70"><template #default="{ row }">v{{ row.versionNo }}</template></ElTableColumn><ElTableColumn prop="createdByName" :label="$tr('修改人')" width="110" /><ElTableColumn prop="changeNote" :label="$tr('说明')" /><ElTableColumn :label="$tr('时间')" width="170"><template #default="{ row }">{{ dateText(row.createTime) }}</template></ElTableColumn></ElTable>
         <h4>{{ $tr('审计轨迹') }}</h4>
         <ElTimeline>
@@ -884,6 +1052,73 @@ watch(
         </ElTimeline>
       </div>
     </ElDrawer>
+
+    <ElDialog
+      v-model="precheckVisible"
+      :title="$tr('规则预检结果')"
+      width="760px"
+      destroy-on-close
+      @closed="closePrecheckDialog"
+    >
+      <div v-loading="precheckLoading" class="precheck-body">
+        <template v-if="precheckResult">
+          <div class="audit-summary">
+            <ElTag v-if="precheckOrder" type="info" effect="plain">{{ precheckOrder.title }}</ElTag>
+            <ElTag effect="plain">{{ $tr('耗时') }} {{ formatDuration(precheckResult.durationMs) }}</ElTag>
+            <ElTag :type="(precheckResult.errorCount || 0) > 0 ? 'danger' : 'success'" effect="plain">ERROR {{ precheckResult.errorCount || 0 }}</ElTag>
+            <ElTag :type="(precheckResult.warningCount || 0) > 0 ? 'warning' : 'success'" effect="plain">WARNING {{ precheckResult.warningCount || 0 }}</ElTag>
+          </div>
+          <ElAlert
+            :type="(precheckResult.errorCount || 0) > 0 ? 'error' : (precheckResult.warningCount || 0) > 0 ? 'warning' : 'success'"
+            :closable="false"
+            :title="(precheckResult.errorCount || 0) > 0 ? $tr('预检发现 ERROR，提交可能被审计拦截，请先修改脚本') : $tr('预检未发现阻断问题，可以提交审批')"
+            style="margin-bottom: 10px"
+          />
+          <ElTimeline v-if="precheckResult.steps?.length" class="audit-steps">
+            <ElTimelineItem
+              v-for="(step, idx) in precheckResult.steps"
+              :key="`${step.code}-${idx}`"
+              :type="stepStatusType(step.status)"
+              :timestamp="formatDuration(step.durationMs)"
+              placement="top"
+            >
+              <div class="step-title">
+                <strong>{{ step.title || step.code }}</strong>
+                <ElTag size="small" :type="stepStatusType(step.status)" effect="plain">{{ stepStatusLabel(step.status) }}</ElTag>
+              </div>
+              <div class="step-detail">{{ step.detail }}</div>
+            </ElTimelineItem>
+          </ElTimeline>
+          <ElTable v-if="precheckResult.statementFindings?.length" :data="precheckResult.statementFindings" size="small" border>
+            <ElTableColumn prop="statementIndex" :label="$tr('#')" width="58"><template #default="{ row }">{{ row.statementIndex + 1 }}</template></ElTableColumn>
+            <ElTableColumn :label="$tr('状态')" width="100"><template #default="{ row }"><ElTag :type="typeForFinding(row.status)" size="small">{{ row.status || 'OK' }}</ElTag></template></ElTableColumn>
+            <ElTableColumn prop="sqlPreview" :label="$tr('SQL')" min-width="220" show-overflow-tooltip />
+            <ElTableColumn :label="$tr('命中规则')" min-width="240">
+              <template #default="{ row }">
+                <div v-if="row.hits?.length" class="hit-list">
+                  <div v-for="(hit, idx) in row.hits" :key="idx">
+                    <ElTag :type="hit.severity === 'ERROR' ? 'danger' : 'warning'" size="small" effect="plain">{{ hit.severity }}</ElTag>
+                    {{ hit.ruleCode }}: {{ hit.message }}
+                  </div>
+                </div>
+                <span v-else>-</span>
+              </template>
+            </ElTableColumn>
+          </ElTable>
+          <h4 class="dialog-section-title">{{ $tr('确定性规则结果') }}</h4>
+          <div class="report rule-report">{{ precheckResult.ruleReportMarkdown || $tr('暂无规则报告') }}</div>
+        </template>
+      </div>
+      <template #footer>
+        <ElButton @click="precheckVisible = false">{{ $tr('关闭') }}</ElButton>
+        <ElButton
+          v-if="precheckOrder && canSubmitWorkOrder(actionCtx, precheckOrder)"
+          type="primary"
+          :disabled="precheckLoading"
+          @click="submitFromPrecheck"
+        >{{ $tr('提交审批') }}</ElButton>
+      </template>
+    </ElDialog>
 
     <ElDialog
       v-model="auditVisible"
@@ -953,7 +1188,7 @@ watch(
             v-if="auditResult.aiStatus === 'failed'"
             type="warning"
             :closable="false"
-            :title="auditResult.aiError || 'AI 建议生成失败，规则结果仍可参考'"
+            :title="auditResult.aiError || $tr('AI 建议生成失败，规则结果仍可参考')"
             style="margin-bottom: 8px"
           />
           <div v-if="auditResult.aiAdviceMarkdown" class="report ai-report">{{ auditResult.aiAdviceMarkdown }}</div>

@@ -68,6 +68,7 @@ import EmptyWorkspace from './components/EmptyWorkspace.vue';
 import ObjectTree from './components/object-tree/ObjectTree.vue';
 import OracleObjectTree from './components/object-tree/OracleObjectTree.vue';
 import PostgreSqlObjectTree from './components/object-tree/PostgreSqlObjectTree.vue';
+import SqlServerObjectTree from './components/object-tree/SqlServerObjectTree.vue';
 import type { ResultEditParameter } from './utils/resultComparison';
 import { allResultStates, focusBatchResult, hasResultDraft, isResultSaving, putResultDraft } from './composables/resultDraftStore';
 import QueryTabs from './components/query/QueryTabs.vue';
@@ -99,6 +100,10 @@ import {
   useClientPreferences,
 } from './composables/useClientPreferences';
 import { getLicenseStatus } from '#/api/visual/license';
+import {
+  formatLicensedToolbarHint,
+  formatLicensedToolbarTitle,
+} from './utils/licenseToolbarHint';
 import { useConnectionStore } from './composables/useConnectionStore';
 import { useClientTasks } from './composables/useClientTasks';
 import {
@@ -409,6 +414,8 @@ const mcpVisible = ref(false);
 const licenseVisible = ref(false);
 const licenseForce = ref(false);
 const licenseHint = ref('');
+/** 许可证按钮悬停提示：已授权时保留完整客户名称 */
+const licenseHintTitle = ref('');
 const licenseAllowed = ref(true);
 const sqlEditorRef = ref<InstanceType<typeof SqlEditor>>();
 const objectTreeRef = ref<any>();
@@ -420,6 +427,7 @@ const objectTreeComponent = computed(() => {
   const dbType = activeConnection.value?.dbType;
   const family = resolveDialectFamily(dbType);
   if (family === 'POSTGRES_LIKE') return PostgreSqlObjectTree;
+  if (family === 'SQLSERVER_LIKE') return SqlServerObjectTree;
   if (family === 'ORACLE_LIKE') {
     // 达梦等 instanceKind=SCHEMA：一级节点已是用户/模式，再套 schemaMode 会变成「模式→同名 schema」。
     // 真 Oracle / OceanBase Oracle 一级是 service，仍走 OracleObjectTree。
@@ -803,7 +811,7 @@ const resultQueryTables = computed<QueryTableRef[]>(() => {
     const table = parseMongoCollectionForResult(sql);
     return table ? [table] : [];
   }
-  const tables=parseQueryTables(sql);
+  const tables=parseQueryTables(sql, activeConnection.value?.dbType);
   const metadata=activeTab.value?.result?.columnMetadata || [];
   const family=resolveSqlDialect(activeConnection.value?.dbType).family;
   for(const table of tables) {
@@ -1192,26 +1200,31 @@ async function refreshLicenseStatus() {
     licenseAllowed.value = !!data.allowed;
     if (data.mode === 'TRIAL') {
       licenseHint.value = `团队功能试用剩余约 ${data.trialRemainingDays ?? '-'} 天`;
+      licenseHintTitle.value = licenseHint.value;
       licenseForce.value = false;
     } else if (data.mode === 'COMMUNITY' || (data.allowed && data.mode === 'TAMPERED')) {
       licenseHint.value = '个人版免费';
+      licenseHintTitle.value = licenseHint.value;
       licenseForce.value = false;
     } else if (data.mode === 'LICENSED') {
-      licenseHint.value = data.customer
-        ? `已授权：${data.customer}`
-        : '已授权';
+      // 顶栏只展示客户名前 5 个字，完整名称放在按钮 title 中
+      licenseHint.value = formatLicensedToolbarHint(data.customer);
+      licenseHintTitle.value = formatLicensedToolbarTitle(data.customer);
       licenseForce.value = false;
     } else if (!data.allowed) {
       licenseHint.value = data.message || '试用已结束，请导入 License';
+      licenseHintTitle.value = licenseHint.value;
       licenseForce.value = true;
       licenseVisible.value = true;
     } else {
       licenseHint.value = '';
+      licenseHintTitle.value = '';
       licenseForce.value = false;
     }
   } catch {
     // 状态接口失败不阻断页面（可能未登录）；真正业务接口会被后端 460 拦住
     licenseHint.value = '';
+    licenseHintTitle.value = '';
   }
 }
 
@@ -4164,6 +4177,7 @@ onBeforeUnmount(() => {
         :has-connection="hasConnection"
         :task-count="runningCount"
         :license-hint="licenseHint"
+        :license-hint-title="licenseHintTitle"
         @create="onCreateConnection"
         @open="onOpenConnection"
         @refresh="refreshBrowseObjects"

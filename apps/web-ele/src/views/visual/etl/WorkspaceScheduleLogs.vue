@@ -19,8 +19,7 @@ function say(
 }
 
 const emit = defineEmits<{
-  logs: (workspaceId: string | number, runId: string) => void;
-}>();
+  logs: [workspaceId: string | number, runId: string];}>();
 
 const visible = ref(false);
 const loading = ref(false);

@@ -418,6 +418,57 @@ export function listEtlTables(id: number | string, instance: string) {
     timeout: 0,
   });
 }
+/** 表字段元数据（对应后端 DbFieldVO）。 */
+export interface EtlTableField {
+  fieldName: string;
+  displayName?: string;
+  dataType?: string;
+  length?: number | null;
+  scale?: number | null;
+  isPrimary?: boolean;
+  autoIncrement?: boolean;
+  isNullable?: boolean;
+  defaultValue?: string | null;
+  description?: string | null;
+  orderNum?: number | null;
+}
+/** 单表结构（对应后端 DbTableInfoVO）。 */
+export interface EtlTableInfo {
+  tableName?: string;
+  instanceName?: string;
+  schemaName?: string | null;
+  description?: string | null;
+  tableType?: string | null;
+  ddl?: string | null;
+  columns: EtlTableField[];
+  indexes?: unknown[];
+  foreignKeys?: unknown[];
+  properties?: Record<string, string>;
+}
+/**
+ * 读取已授权单表结构，走 ETL 自有数据源权限（EtlWorkspace:list），
+ * 避免仅有 ETL 权限的用户跨调 /admin/dataBaseOperate/* 被 403 拦截。
+ * table：MySQL/SQLite 为裸表名；PG/Oracle/SQL Server 可传 schema.table。
+ */
+export function getEtlTableInfo(
+  id: number | string,
+  instance: string,
+  table: string,
+  schema?: string,
+) {
+  return request({
+    url: `${url}sources/${encodeURIComponent(id)}/tableInfo`,
+    method: 'get',
+    params: schema ? { instance, table, schema } : { instance, table },
+    timeout: 0,
+  });
+}
+/** 从 tableInfo 响应中取出字段数组，兼容已解包与 { data } 两种形态。 */
+export function etlTableInfoColumns(response: unknown): Array<Record<string, any>> {
+  const body = response as any;
+  const info = body && typeof body === 'object' && Array.isArray(body.columns) ? body : body?.data;
+  return Array.isArray(info?.columns) ? info.columns : [];
+}
 /** 查询步骤预览：json 应为当前任务精简文档（含上游步骤/资源/变量），只读执行必要上游，不运行写入。timeout 为 0 表示不按浏览器请求时长掐断慢查询。 */
 export function previewEtlStep(
   json: string,

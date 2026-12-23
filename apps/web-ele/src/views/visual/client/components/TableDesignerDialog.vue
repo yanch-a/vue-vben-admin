@@ -219,7 +219,9 @@ function modelFromInfo(info: TableInfoInput): TableDesignModel {
     .filter((item) => {
       const name = String(item.indexName || '').toLowerCase();
       // 主键由字段页管理；同列的普通唯一索引不能被误隐藏。
-      const isPrimaryIndex = (profile.value.family === 'MYSQL_LIKE' && name === 'primary')
+      const isPrimaryIndex = !!(item as any).primary
+        || name === 'primary'
+        || /^primary_key_/i.test(name)
         || (!!primaryKeyName && name === primaryKeyName.toLowerCase())
         || (profile.value.family === 'SQLITE_LIKE' && /^sqlite_autoindex_/.test(name));
       return !(profile.value.family === 'MONGODB_LIKE' && name === '_id_') && !isPrimaryIndex;

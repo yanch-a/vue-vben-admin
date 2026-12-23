@@ -44,6 +44,8 @@ export interface AgentChatRequest {
     draftItems?: any[];
     /** ETL 场景传递当前完整草稿；使用字符串避免客户端 JSON 被请求库再次改写。 */
     etlWorkspace?: string;
+    /** ETL 场景的 AI 修改范围（整个工作区或指定任务）。 */
+    etlEditScope?: unknown;
     skillIds?: string[];
     /** 用户在输入框用 @ 显式引用的表名，后端优先注入这些表的结构文档 */
     mentionedTables?: string[];

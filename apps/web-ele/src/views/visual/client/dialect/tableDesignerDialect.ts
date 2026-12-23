@@ -663,6 +663,7 @@ function columnDefinition(
   quote: (name: string) => string,
   includeName = true,
   dbType?: null | string,
+  includeNullability = true,
 ): string {
   const parts: string[] = [];
   if (includeName) parts.push(quote(column.name));
@@ -677,7 +678,7 @@ function columnDefinition(
     }
   }
   if (column.defaultValue.trim()) parts.push(`DEFAULT ${column.defaultValue.trim()}`);
-  if (!column.nullable || column.primary) parts.push('NOT NULL');
+  if (includeNullability && (!column.nullable || column.primary)) parts.push('NOT NULL');
   if (family === 'MYSQL_LIKE' && column.comment.trim()) {
     parts.push(`COMMENT ${resolveSqlDialect('MY_SQL').literal(column.comment.trim())}`);
   }
@@ -1124,8 +1125,13 @@ function generateAlterColumn(
     return out;
   }
   if (oldName !== after.name) {
-    if (family === 'SQLSERVER_LIKE') out.push(`EXEC sp_rename N'${schema || 'dbo'}.${table}.${oldName}', N'${after.name}', 'COLUMN';`);
-    else out.push(`ALTER TABLE ${target} RENAME COLUMN ${dialect.quoteIdent(oldName)} TO ${dialect.quoteIdent(after.name)};`);
+    if (family === 'SQLSERVER_LIKE') {
+      const escSqlStr = (v: string) => v.replaceAll("'", "''");
+      const oldTarget = `${dialect.quoteIdent(schema || 'dbo')}.${dialect.quoteIdent(table)}.${dialect.quoteIdent(oldName)}`;
+      out.push(`EXEC sp_rename N'${escSqlStr(oldTarget)}', N'${escSqlStr(after.name)}', 'COLUMN';`);
+    } else {
+      out.push(`ALTER TABLE ${target} RENAME COLUMN ${dialect.quoteIdent(oldName)} TO ${dialect.quoteIdent(after.name)};`);
+    }
   }
   const name = dialect.quoteIdent(after.name);
   if (family === 'POSTGRES_LIKE') {
@@ -1139,7 +1145,10 @@ function generateAlterColumn(
   }
   if (family === 'ORACLE_LIKE') {
     if (typeChanged || nullabilityChanged || defaultChanged || before.autoIncrement !== after.autoIncrement) {
-      out.push(`ALTER TABLE ${target} MODIFY (${columnDefinition(after, family, dialect.quoteIdent, true, dbType)});`);
+      // Oracle 列已是 NOT NULL/NULL 时重复输出会触发 ORA-01442 / ORA-01451，仅在可空性变化时追加 NULL / NOT NULL。
+      const baseDef = columnDefinition(after, family, dialect.quoteIdent, true, dbType, false);
+      const nullClause = nullabilityChanged ? (after.nullable && !after.primary ? ' NULL' : ' NOT NULL') : '';
+      out.push(`ALTER TABLE ${target} MODIFY (${baseDef}${nullClause});`);
     }
     if (before.comment !== after.comment) out.push(`COMMENT ON COLUMN ${target}.${name} IS ${dialect.literal(after.comment || '')};`);
     return out;
@@ -1171,6 +1180,7 @@ function generateAlterColumn(
     if (typeChanged) out.push(`ALTER TABLE ${target} ALTER COLUMN ${name} SET DATA TYPE ${columnType(after, family)};`);
     if (nullabilityChanged) out.push(`ALTER TABLE ${target} ALTER COLUMN ${name} ${after.nullable && !after.primary ? 'DROP' : 'SET'} NOT NULL;`);
     if (defaultChanged) out.push(`ALTER TABLE ${target} ALTER COLUMN ${name} ${after.defaultValue.trim() ? `SET DEFAULT ${after.defaultValue.trim()}` : 'DROP DEFAULT'};`);
+    if (before.comment !== after.comment) out.push(`COMMENT ON COLUMN ${target}.${name} IS ${dialect.literal(after.comment || '')};`);
   }
   return out;
 }
